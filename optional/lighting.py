@@ -198,6 +198,26 @@ def visor_frame(old,new,progress,brightness,direction=1,positions=None):
         ceiling=max(max(a),max(b),min(255,brightness*2.55))
         result.append(tuple(max(0,min(255,round(v+(ceiling-v)*edge))) for v in base))
     return result
+# Physical K55 CORE zones: OpenLinkHub database/keyboard/k55core.json.
+# SDK LEDData.value is the physical key ID (OpenLinkHub k55core.go).
+ZONE_IDS=[[1,23,24,44,65,81,98],[2,3,25,26,45,46,66,67,82,83,99,100],[4,5,27,28,47,48,49,68,69,70,84,85,101],[6,7,29,30,50,51,71,72,86,87,102],[8,9,31,32,33,52,53,73,74,88,89,103],[10,11,34,35,54,55,75,76,90,91,104,105],[12,13,36,56,57,77,92,106,107],[14,15,16,37,38,39,58,59,60,93,108,109,110],[40,41,61,62,78,79,94,95,111],[42,43,63,64,80,96,97,112]]
+def challenge_zones(device):
+    if 'k55' not in device.name.lower() or 'core' not in device.name.lower():return None
+    try:ids=[int(x.value) for x in device.data.leds]
+    except (AttributeError,TypeError,ValueError):return None
+    if len(ids)!=len(device.leds) or len(set(ids))!=len(ids):return None
+    if set(ids)!=set(x for group in ZONE_IDS for x in group):return None
+    return [[i for i,v in enumerate(ids) if v in group] for group in ZONE_IDS]
+def challenge_mapping(device):
+    zones=challenge_zones(device)
+    data=read(CONFIG/'visor-zones.json',{})
+    if not zones or not isinstance(data,dict):return None
+    if data.get('schema')!=1 or data.get('keyboard')!=device.name or data.get('serial')!=str(getattr(device.metadata,'serial','')):return None
+    keys=data.get('keys')
+    if not isinstance(keys,list) or len(keys)!=10:return None
+    if not all(isinstance(g,list) and g and all(type(k) is int and 0<k<768 for k in g) for g in keys):return None
+    return list(zip(zones,keys))
+
 class VisorChallenge:
     """Read only a selected target key during a short, explicitly enabled round.
     No device grab, persistent key history, or privilege changes."""
@@ -217,13 +237,9 @@ class VisorChallenge:
         self.close();self.target=None;self.flash_until=0.
     def start(self,device,stamp,now):
         self.cancel();self.seen=stamp
-        candidates=[]
-        for i,led in enumerate(device.leds):
-            name=str(getattr(led,'name','')).strip().upper()
-            match=re.fullmatch(r'(?:KEY[ _-]*)?([A-Z])',name)
-            if match and match[1] in self.KEY_CODES:candidates.append((i,match[1]))
+        candidates=challenge_mapping(device)
         if not candidates:
-            self.note='Challenge unavailable: no individually named letter LEDs';return
+            self.note='Challenge unavailable: calibrate keyboard zones first';return
         # Restrict input to the K55 keyboard; never open unrelated keyboards.
         for path in sorted(Path('/dev/input/by-id').glob('*event-kbd')):
             if 'k55' not in path.name.lower():continue
@@ -231,19 +247,19 @@ class VisorChallenge:
             except OSError:pass
         if self.fd is None:
             self.note='Challenge unavailable: K55 input not readable';return
-        i,key=random.choice(candidates);self.target=(i,key,self.KEY_CODES[key]);self.deadline=now+.60
-        self.note='Hit '+key+'!'
+        indices,codes=random.choice(candidates);self.target=(indices,set(codes));self.deadline=now+.60
+        self.note='Hit any key in the white zone!'
     def frame(self,values,now,brightness):
         if self.target is None:return values
-        i,key,code=self.target
-        if i>=len(values):self.cancel();return values
+        indices,codes=self.target
+        if not indices or max(indices)>=len(values):self.cancel();return values
         if self.fd is not None:
             try:
                 while select.select([self.fd],[],[],0)[0]:
                     raw=os.read(self.fd,self.EVENT.size*32)
                     if not raw:break
                     for _,_,kind,k,value in self.EVENT.iter_unpack(raw):
-                        if kind==1 and k==code and value==1 and now<=self.deadline:
+                        if kind==1 and k in codes and value==1 and now<=self.deadline:
                             self.hit=True;self.score+=1;self.streak+=1;self.flash_until=now+.24;self.close();break
                     if self.fd is None:break
             except (OSError,ValueError):self.cancel();return values
@@ -252,9 +268,10 @@ class VisorChallenge:
         if self.fd is None and now>=self.flash_until:
             self.target=None;return values
         values=list(values);level=max(0,min(255,round(brightness*2.55)))
-        if self.fd is not None:values[i]=(level,level,level)
-        else:values[i]=(0,level,0) if self.hit else (level,0,0)
-        self.note=f'Score {self.score} | Streak {self.streak}' if self.fd is None else 'Hit '+key+'!'
+        # Black out other zones so the target is unambiguous.
+        values=[(0,0,0)]*len(values)
+        for i in indices:values[i]=(level,level,level) if self.fd is not None else (0,level,0) if self.hit else (level,0,0)
+        self.note=f'Score {self.score} | Streak {self.streak}' if self.fd is None else 'Hit any key in the white zone!'
         return values
 
 def frame(rgb,mode,brightness,t,index=0):
@@ -448,7 +465,15 @@ def main():
                 path_segments=read(CONFIG/'light-path.json',[]);path_checked=now
             enabled_counts={k:n for k,n in counts.items() if p.get(k,{}).get('enabled')}
             path_positions=build_light_path(path_segments,enabled_counts) if effect_name=='Custom path' else ripple_canvas_positions(canvas_layout,enabled_counts) if effect_name=='Canvas ripple' else {}
-            challenge_enabled=bool(effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices)
+            calibration=read(CONFIG/'visor-calibration-request.json',{})
+            cal_zone=None
+            if isinstance(calibration,dict) and isinstance(calibration.get('token'),str) and type(calibration.get('zone')) is int and 0<=calibration['zone']<10 and isinstance(calibration.get('expires'),(int,float)) and time.time()<calibration['expires']<=time.time()+5 and not state['locked'] and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices:
+                cal_zone=calibration['zone']
+                cal_groups=challenge_zones(devices['keyboard'])
+                if not cal_groups:
+                    save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,error='Unsupported SDK LED mapping; no calibration writes sent'))
+                    cal_zone=None
+            challenge_enabled=bool(cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices)
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
                 # Ignore duplicate transport observations of the same skip.
@@ -482,9 +507,11 @@ def main():
                     started,old_values,direction=transitions[k];progress=(now-started)/1.2
                     if progress>=1 or len(old_values)!=len(values):transitions.pop(k,None)
                     else:values=visor_frame(old_values,values,progress,power,direction)
-                if k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
+                if k=='keyboard' and cal_zone is not None:
+                    values=[(255,255,255) if i in cal_groups[cal_zone] else (0,0,0) for i in range(len(values))]
+                elif k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
                 signature=tuple(values)
-                if last.get(k)==signature:continue
+                if last.get(k)==signature and not (k=='keyboard' and cal_zone is not None and (read(CONFIG/'visor-calibration-status.json',{}).get('token'),read(CONFIG/'visor-calibration-status.json',{}).get('zone'))!=(calibration['token'],cal_zone)):continue
                 try:
                     if k=='mouse':mouse_write(values[0])
                     elif k in devices:
@@ -492,6 +519,8 @@ def main():
                         d=devices[k];d.set_colors([RGBColor(*rgb) for rgb in values],fast=True)
                     else:continue
                     last[k]=signature;last_write[k]=now
+                    if k=='keyboard' and cal_zone is not None:
+                        save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,keyboard=devices[k].name,serial=str(getattr(devices[k].metadata,'serial',''))))
                 except Exception as e:
                     errors.append(k+': '+str(e))
                     if k!='mouse':disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5

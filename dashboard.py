@@ -603,6 +603,71 @@ class Dashboard(QWidget):
   room_timer=QTimer(dlg);room_timer.timeout.connect(lambda:room_status.setText(self.room_status));room_timer.start(500)
   chroma_visor=QCheckBox('Visor sweep on colour changes');chroma_visor.setChecked(bool(view.get('chroma_visor',True)));features.addWidget(chroma_visor)
   visor_challenge=QCheckBox('Visor Challenge — reaction minigame (optional)');visor_challenge.setChecked(bool(view.get('visor_challenge',False)));features.addWidget(visor_challenge)
+  calibration_root=Path.home()/'.config/sakura-lighting'
+  calibration_file=calibration_root/'visor-zones.json'
+  def calibrated():
+   try:
+    data=json.loads(calibration_file.read_text());keys=data.get('keys',[])
+    return data.get('schema')==1 and len(keys)==10 and all(isinstance(k,list) and k for k in keys)
+   except (OSError,ValueError,TypeError,AttributeError):return False
+  def calibrate():
+   if not self.display_options.get('hardware_visualiser',False):
+    QMessageBox.information(dlg,'Zone calibration','Enable media-reactive hardware lighting, save Settings, then reopen Settings and enable Visor Challenge.')
+    return False
+   from PySide6.QtWidgets import QDialog,QVBoxLayout,QLabel,QPushButton
+   import uuid
+   token=uuid.uuid4().hex;groups=[set() for _ in range(10)];zone=0;ack=None
+   request=calibration_root/'visor-calibration-request.json';reply=calibration_root/'visor-calibration-status.json'
+   calibration_root.mkdir(parents=True,exist_ok=True)
+   def atomic(path,data):
+    tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data));tmp.replace(path)
+   class CalibrationDialog(QDialog):
+    def keyPressEvent(self,event):
+     if event.isAutoRepeat():return
+     if ack is None:return
+     # Qt on Linux reports XKB native scan codes (evdev + 8).
+     code=int(event.nativeScanCode())-8
+     if 0<code<768:
+      groups[zone].add(code);label.setText(f'Zone {zone+1}/10 — {len(groups[zone])} keys registered')
+      advance.setEnabled(True)
+     event.accept()
+   page=CalibrationDialog(dlg);page.setWindowTitle('Sakura — Visor zone calibration');page.resize(520,240)
+   panel=QVBoxLayout(page);panel.addWidget(QLabel('Press all keys in the white zone, then click Next using your mouse.'))
+   label=QLabel('Waiting for zone 1…');label.setWordWrap(True);panel.addWidget(label)
+   advance=QPushButton('Next zone');advance.setEnabled(False);panel.addWidget(advance)
+   cancel=QPushButton('Cancel');panel.addWidget(cancel);cancel.clicked.connect(page.reject)
+   for button in (advance,cancel):button.setFocusPolicy(Qt.FocusPolicy.NoFocus);button.setAutoDefault(False)
+   def refresh():
+    nonlocal ack
+    try:
+     atomic(request,dict(token=token,zone=zone,expires=time.time()+3))
+     try:result=json.loads(reply.read_text())
+     except (OSError,ValueError):return
+     if result.get('token')!=token or result.get('zone')!=zone:return
+     if result.get('error'):
+      label.setText(result['error']);advance.setEnabled(False);ack=None;return
+     if ack is None:ack=result;label.setText(f'Zone {zone+1}/10 — press every white key')
+    except OSError as exc:label.setText(str(exc));advance.setEnabled(False);ack=None
+   def next_zone():
+    nonlocal zone,ack
+    if ack is None or not groups[zone]:return
+    if zone==9:
+     try:atomic(calibration_file,dict(schema=1,keyboard=ack['keyboard'],serial=ack['serial'],keys=[sorted(g) for g in groups]))
+     except (OSError,KeyError) as exc:label.setText(str(exc));return
+     page.accept();return
+    zone+=1;ack=None;advance.setEnabled(False);advance.setText('Finish calibration' if zone==9 else 'Next zone');label.setText(f'Waiting for zone {zone+1}…');refresh()
+   advance.clicked.connect(next_zone)
+   heartbeat=QTimer(page);heartbeat.timeout.connect(refresh);heartbeat.start(250);refresh()
+   try:return page.exec()==QDialog.DialogCode.Accepted
+   finally:
+    heartbeat.stop();request.unlink(missing_ok=True);reply.unlink(missing_ok=True)
+  def challenge_toggled(enabled):
+   if enabled and not calibrated() and not calibrate():
+    visor_challenge.blockSignals(True);visor_challenge.setChecked(False);visor_challenge.blockSignals(False)
+  visor_challenge.toggled.connect(challenge_toggled)
+  recalibrate=QPushButton('Calibrate Visor zones');features.addWidget(recalibrate)
+  recalibrate.clicked.connect(lambda:calibrate())
+  if visor_challenge.isChecked() and not calibrated():visor_challenge.setChecked(False)
   challenge_hint=QLabel('Requires Chroma, individually named keyboard LEDs and existing read access to the K55 keyboard. Only checks a target key for 600 ms after a track skip; normal typing is not blocked.');challenge_hint.setWordWrap(True);features.addWidget(challenge_hint)
   chroma_adaptive=QCheckBox('Adaptive audio sensitivity');chroma_adaptive.setChecked(bool(view.get('chroma_adaptive',True)));features.addWidget(chroma_adaptive)
   reactive_hint=QLabel('Automatically runs Sakura Lighting in the background. Keyboard, RAM and mouse react to local Spotify audio; album colours are used when enabled.');reactive_hint.setWordWrap(True);features.addWidget(reactive_hint)
