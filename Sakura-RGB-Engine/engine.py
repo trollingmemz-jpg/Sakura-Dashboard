@@ -96,6 +96,35 @@ class Engine:
             return p
         except (OSError,ValueError,KeyError):return None
 
+    def g413_path(self, device):
+        if platform.system()!='Linux' or device.identifier!='046D:C33A' or device.interface!=1:return None
+        p=Path(device.path)
+        if p.parent!=Path('/dev') or not p.name.startswith('hidraw') or not p.name[6:].isdigit():return None
+        try:
+            node=Path('/sys/class/hidraw')/p.name/'device'
+            fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
+            if tuple(int(x,16) for x in fields['HID_ID'].split(':'))!=(3,0x046d,0xc33a):return None
+            iface=next((parent for parent in node.resolve().parents if (parent/'bInterfaceNumber').is_file()),None)
+            if iface is None or int((iface/'bInterfaceNumber').read_text().strip(),16)!=1:return None
+            if not stat.S_ISCHR(p.stat().st_mode) or not os.access(p,os.W_OK):return None
+            return p
+        except (OSError,ValueError,KeyError):return None
+
+    def g413_brightness(self,device,level):
+        if not any(d is device for d in self.devices):raise ValueError('Unknown device')
+        if type(level) is not int or not 0<=level<=255:raise ValueError('Expected brightness 0–255')
+        with self.lock:
+            p=self.g413_path(device)
+            if p is None:raise OSError('G413 lighting interface unavailable')
+            # HID++ static keys effect, volatile storage. Protocol reference:
+            # https://github.com/MatMoul/g810-led/blob/master/src/classes/Keyboard.cpp
+            report=bytes((0x11,0xff,0x0c,0x3c,0,1 if level else 0,level,0,0,0,0,0,0,0,0x64,0,0,0,0,0))
+            fd=os.open(p,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+            try:
+                if os.fstat(fd).st_rdev!=p.stat().st_rdev or self.g413_path(device)!=p:raise OSError('G413 interface changed')
+                if os.write(fd,report)!=len(report):raise OSError('Incomplete G413 report')
+            finally:os.close(fd)
+
     def harpoon_path(self, device):
         return self.hid_output_path(device,0x1b3c)
 
@@ -306,6 +335,7 @@ class Engine:
                 bus.write_block_data(address,0x31,list(packet))
 
     def writable(self, device):
+        if self.g413_path(device) is not None:return True
         if device.kind=='RAM RGB':
             entry=self.ram_devices.get(device.identifier)
             return entry is not None and entry[2] is device
@@ -372,6 +402,10 @@ class Engine:
                     if len(nodes)==1:device.path='/dev/'+nodes[0].name
                     label='Harpoon' if p==0x1b3c else 'K55 CORE'
                     device.status=label+' native RGB — experimental' if self.hid_output_path(device,p) else label+' RGB — output interface unavailable'
+                if (v,p,interface)==(0x046d,0xc33a,1):
+                    nodes=list((entry/'hidraw').glob('hidraw*'))
+                    if len(nodes)==1:device.path='/dev/'+nodes[0].name
+                    device.status='G413 red backlight — experimental' if self.g413_path(device) else 'G413 lighting interface unavailable'
                 self.devices.append(device)
             except (OSError,ValueError,KeyError):
                 continue
@@ -414,6 +448,9 @@ class Engine:
             raise ValueError('No verified writable driver for this device')
         if len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb):
             raise ValueError('Expected RGB bytes')
+        if self.g413_path(device) is not None:
+            self.g413_brightness(device,rgb[0])
+            return
         if device.kind=='RAM RGB':
             self.ram_zones(device,[rgb]*10)
             return
@@ -444,4 +481,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.8.1','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.8.2','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
