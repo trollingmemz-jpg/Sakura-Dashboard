@@ -7,7 +7,7 @@ on:
       - '.github/workflows/windows-engine-beta.yml'
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   package:
     runs-on: windows-latest
@@ -43,3 +43,11 @@ jobs:
           path: Sakura-RGB-Engine/dist/Sakura-RGB-Engine-Beta.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Windows engine pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "rgb-engine-windows-beta-$env:GITHUB_RUN_NUMBER"
+          gh release create $tag "dist/Sakura-RGB-Engine-Beta.exe" --repo "$env:GITHUB_REPOSITORY" --target "$env:GITHUB_SHA" --title "Sakura RGB Engine Windows Beta $env:GITHUB_RUN_NUMBER" --notes "Standalone Windows x64 discovery beta. Native Windows lighting control is not yet verified. Scan hardware and export a support report for the maintainer. Unsigned experimental executable." --prerelease --latest=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
