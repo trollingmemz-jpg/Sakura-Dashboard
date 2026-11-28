@@ -68,7 +68,7 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
                 pulse=pulse*pulse*(3-2*pulse)
                 amount=pulse*(.75+.25*strength)*max(0.,1-age*.12)
                 combined=max(combined,amount)
-            result.append(tuple(round(c*brightness/100*(.015+.985*combined)) for c in base))
+            result.append(tuple(round(c*brightness/100*combined) for c in base))
         return result
     if effect=='Album palette' and palette:
         return [rgb(level(i*80//count,max(i*80//count+1,(i+1)*80//count)),palette[min(len(palette)-1,i*len(palette)//count)]) for i in range(count)]
