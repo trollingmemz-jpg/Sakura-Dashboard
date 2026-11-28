@@ -33,7 +33,7 @@ def main():
             self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
             self.maintenance.start()
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.6')
+            self.setWindowTitle('Sakura RGB Engine 0.7.2')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -210,18 +210,32 @@ def main():
             d=self.selected()
             enabled=not self.compatibility and d is not None and self.engine.writable(d)
             self.apply_button.setEnabled(enabled)
-            keyboard=enabled and self.engine.keyboard_path(d) is not None
-            self.zone_choice.setEnabled(keyboard)
-            self.zone_test.setEnabled(keyboard)
+            ram=enabled and d.kind=='RAM RGB'
+            multi=enabled and (ram or self.engine.keyboard_path(d) is not None)
+            self.zone_choice.setItemText(0,'All LEDs' if ram else 'All zones')
+            for i in range(1,11):self.zone_choice.setItemText(i,f'LED {i}' if ram else f'Zone {i}')
+            self.zone_choice.setCurrentIndex(0)
+            self.zone_choice.setEnabled(multi)
+            self.zone_test.setEnabled(multi)
+            self.zone_test.setText('Test 10 LEDs' if ram else 'Test 10 zones')
+
+        def zone_key(self,d):
+            return (d.kind,d.identifier,d.path)
+
+        def apply_zones(self,d,zones):
+            if d.kind=='RAM RGB':
+                self.engine.ram_zones(d,zones)
+            else:
+                self.engine.keyboard_zones(d,zones)
+            self.zones[self.zone_key(d)]=list(zones)
 
         def test_zones(self):
             d=self.selected()
-            if self.compatibility or d is None or self.engine.keyboard_path(d) is None:return
+            if self.compatibility or d is None or not self.engine.writable(d) or (d.kind!='RAM RGB' and self.engine.keyboard_path(d) is None):return
             zones=[(255,0,0),(0,255,0),(0,0,255),(255,255,0),(255,0,255),(0,255,255),(255,80,0),(80,0,255),(255,255,255),(0,0,0)]
             try:
-                self.engine.keyboard_zones(d,zones)
-                self.zones[d.path]=zones
-                self.status.setText('Ten-zone test: red, green, blue, yellow, magenta, cyan, orange, violet, white, off. Check physical order.')
+                self.apply_zones(d,zones)
+                self.status.setText('Ten-light test: red, green, blue, yellow, magenta, cyan, orange, violet, white, off. Check physical order.')
             except (OSError,ValueError) as exc:QMessageBox.warning(self,'Zone test',str(exc))
 
         def choose(self):
@@ -231,13 +245,12 @@ def main():
             if not color.isValid():return
             try:
                 rgb=(color.red(),color.green(),color.blue())
-                if self.engine.keyboard_path(d) is not None:
-                    zones=list(self.zones.get(d.path,[(0,0,0)]*10))
+                if d.kind=='RAM RGB' or self.engine.keyboard_path(d) is not None:
+                    zones=list(self.zones.get(self.zone_key(d),[(0,0,0)]*10))
                     index=self.zone_choice.currentIndex()
                     if index:zones[index-1]=rgb
                     else:zones=[rgb]*10
-                    self.engine.keyboard_zones(d,zones)
-                    self.zones[d.path]=zones
+                    self.apply_zones(d,zones)
                 else:self.engine.set_color_retry(d,rgb)
                 self.color=color
                 self.status.setText('Colour applied.')
