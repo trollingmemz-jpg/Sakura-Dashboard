@@ -33,7 +33,7 @@ def main():
             self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
             self.maintenance.start()
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.7.2')
+            self.setWindowTitle('Sakura RGB Engine 0.7.4')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -164,7 +164,16 @@ def main():
             self.scan_button.setEnabled(True)
             self.export_button.setEnabled(True)
             self.selection()
-            self.status.setText(f"{len(self.engine.devices)} interfaces / modules found. Native status: {result['status']}. "+' '.join(self.engine.notes))
+            ram_count=sum(d.kind=='RAM RGB' for d in self.engine.devices)
+            ram_ready=sum(d.kind=='RAM RGB' and self.engine.writable(d) for d in self.engine.devices)
+            message=f"{len(self.engine.devices)} interfaces / modules found. Native status: {result['status']}."
+            if ram_count:
+                message+=f" RAM: {ram_ready}/{ram_count} controllers ready."
+            visible=[note for note in self.engine.notes if not (note.startswith('RAM bus ') and (': probing ' in note or ' address ' in note))]
+            if visible:message+=' '+' '.join(visible)
+            if any(note.startswith('RAM bus ') for note in self.engine.notes):
+                message+=' Full bus diagnostics are available in the support report.'
+            self.status.setText(message)
             if result['status']!='ready':
                 self.offer_fallback(result['status'])
 
