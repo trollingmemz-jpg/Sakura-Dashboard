@@ -227,28 +227,35 @@ class VisorChallenge:
     EVENT=struct.Struct('@llHHi')
     def __init__(self):
         self.fd=None;self.target=None;self.deadline=0.;self.flash_until=0.;self.hit=False
-        self.score=0;self.streak=0;self.seen=0.;self.note='Waiting for a track skip'
+        self.score=0;self.streak=0;self.seen=0.;self.note='Waiting for a track skip';self.candidates=[];self.last_zone=None
     def close(self):
         if self.fd is not None:
             try:os.close(self.fd)
             except OSError:pass
         self.fd=None
     def cancel(self):
-        self.close();self.target=None;self.flash_until=0.
+        self.close();self.target=None;self.flash_until=0.;self.candidates=[];self.last_zone=None
     def start(self,device,stamp,now):
         self.cancel();self.seen=stamp
         candidates=challenge_mapping(device)
         if not candidates:
             self.note='Challenge unavailable: calibrate keyboard zones first';return
+        self.candidates=candidates;self.score=0;self.streak=0
+        self.next_round(now)
+    def next_round(self,now):
+        # Reopen for each round so presses during the result flash cannot score.
+        self.close()
         # Restrict input to the K55 keyboard; never open unrelated keyboards.
         for path in sorted(Path('/dev/input/by-id').glob('*event-kbd')):
             if 'k55' not in path.name.lower():continue
             try:self.fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK|os.O_CLOEXEC);break
             except OSError:pass
         if self.fd is None:
-            self.note='Challenge unavailable: K55 input not readable';return
-        indices,codes=random.choice(candidates);self.target=(indices,set(codes));self.deadline=now+.60
-        self.note='Hit any key in the white zone!'
+            self.cancel();self.note='Challenge unavailable: K55 input not readable';return False
+        choices=[i for i in range(len(self.candidates)) if i!=self.last_zone] or list(range(len(self.candidates)))
+        self.last_zone=random.choice(choices)
+        indices,codes=self.candidates[self.last_zone];self.target=(indices,set(codes));self.deadline=now+.60;self.hit=False;self.flash_until=0.
+        self.note=f'Hit any key in the white zone! | Score {self.score}';return True
     def frame(self,values,now,brightness):
         if self.target is None:return values
         indices,codes=self.target
@@ -266,12 +273,15 @@ class VisorChallenge:
             if self.fd is not None and now>=self.deadline:
                 self.hit=False;self.streak=0;self.flash_until=now+.24;self.close()
         if self.fd is None and now>=self.flash_until:
-            self.target=None;return values
+            if not self.hit:
+                self.cancel();self.note=f'Game over | Final score: {self.score}';return values
+            if not self.next_round(now):return values
+            indices,codes=self.target
         values=list(values);level=max(0,min(255,round(brightness*2.55)))
         # Black out other zones so the target is unambiguous.
         values=[(0,0,0)]*len(values)
         for i in indices:values[i]=(level,level,level) if self.fd is not None else (0,level,0) if self.hit else (level,0,0)
-        self.note=f'Score {self.score} | Streak {self.streak}' if self.fd is None else 'Hit any key in the white zone!'
+        self.note=f'Score {self.score} | Streak {self.streak}' if self.fd is None else f'Hit any key in the white zone! | Score {self.score}'
         return values
 
 def frame(rgb,mode,brightness,t,index=0):
@@ -477,7 +487,7 @@ def main():
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
                 # Ignore duplicate transport observations of the same skip.
-                if meta['command_at']-challenge.seen>.25:challenge.start(devices['keyboard'],meta['command_at'],now)
+                if meta['command_at']-challenge.seen>.25 and challenge.target is None:challenge.start(devices['keyboard'],meta['command_at'],now)
                 else:challenge.seen=meta['command_at']
             for k in rows:
                 if headless and k.startswith('ram') and now-last_write.get(k,-100)<1/30:continue
