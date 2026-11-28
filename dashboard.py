@@ -66,6 +66,22 @@ class Dashboard(QWidget):
   threading.Thread(target=self.poll, daemon=True).start()
   threading.Thread(target=self.poll_artwork,daemon=True).start()
   self.mobile=MobileCompanion(self)
+  self.visor_score_label=QLabel(self);self.visor_score_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents);self.visor_score_label.setAlignment(Qt.AlignmentFlag.AlignCenter);self.visor_score_label.setStyleSheet('QLabel { background: #241b31; color: #f5d9ef; border: 1px solid #815c87; border-radius: 10px; padding: 7px 14px; font-weight: 600; font-size: 14px; }');self.visor_score_label.hide()
+  self.visor_score_timer=QTimer(self);self.visor_score_timer.timeout.connect(self.refresh_visor_score);self.visor_score_timer.start(150)
+
+ def refresh_visor_score(self):
+  label=self.visor_score_label
+  if not self.display_options.get('hardware_visualiser') or not self.display_options.get('visor_challenge'):
+   label.hide();return
+  try:
+   data=json.loads((Path.home()/'.config/sakura-lighting/visualiser-status.json').read_text());game=data.get('challenge',{})
+   if abs(time.time()-float(data['heartbeat']))>2:raise ValueError('stale status')
+   phase=game.get('phase','idle');score=int(game.get('score',0));level=int(game.get('level',1));ms=int(game.get('window_ms',1000))
+  except (OSError,ValueError,TypeError,KeyError,AttributeError):label.hide();return
+  if phase not in ('playing','hit','miss','finished'):label.hide();return
+  caption=f'VISOR  /  FINAL SCORE {score}  ·  Skip to retry' if phase=='finished' else f'VISOR  /  LEVEL {level}  ·  SCORE {score}  ·  {ms} ms'
+  if label.text()!=caption:label.setText(caption);label.adjustSize()
+  label.move(max(8,(self.width()-label.width())//2),max(8,round(self.height()*.025)));label.raise_();label.show()
 
  def room_worker(self):
   def request(payload):

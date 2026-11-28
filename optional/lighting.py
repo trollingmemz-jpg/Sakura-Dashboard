@@ -242,6 +242,10 @@ class VisorChallenge:
             self.note='Challenge unavailable: calibrate keyboard zones first';return
         self.candidates=candidates;self.score=0;self.streak=0
         self.next_round(now)
+    def round_seconds(self):return max(.35,1.0-.025*self.score)
+    def public_status(self):
+        phase='playing' if self.fd is not None else ('hit' if self.hit else 'miss') if self.target is not None else 'finished' if self.note.startswith('Game over') else 'idle'
+        return dict(phase=phase,score=self.score,level=self.score+1 if phase=='playing' else max(1,self.score+(0 if phase=='hit' else 1)),window_ms=round(self.round_seconds()*1000),note=self.note)
     def next_round(self,now):
         # Reopen for each round so presses during the result flash cannot score.
         self.close()
@@ -254,7 +258,7 @@ class VisorChallenge:
             self.cancel();self.note='Challenge unavailable: K55 input not readable';return False
         choices=[i for i in range(len(self.candidates)) if i!=self.last_zone] or list(range(len(self.candidates)))
         self.last_zone=random.choice(choices)
-        indices,codes=self.candidates[self.last_zone];self.target=(indices,set(codes));self.deadline=now+.60;self.hit=False;self.flash_until=0.
+        indices,codes=self.candidates[self.last_zone];self.target=(indices,set(codes));self.deadline=now+self.round_seconds();self.hit=False;self.flash_until=0.
         self.note=f'Hit any key in the white zone! | Score {self.score}';return True
     def frame(self,values,now,brightness):
         if self.target is None:return values
@@ -384,8 +388,8 @@ def main():
         if headless:
             if chroma_data() is None:app.quit();return
             state['active']=released()
-            if time.monotonic()-state.get('visualiser_published',0)>=.5:
-                save(CONFIG/'visualiser-status.json',dict(status=state['status'],heartbeat=time.time()));state['visualiser_published']=time.monotonic()
+            if time.monotonic()-state.get('visualiser_published',0)>=.15:
+                save(CONFIG/'visualiser-status.json',dict(status=state['status'],heartbeat=time.time(),challenge=state.get('challenge',{})));state['visualiser_published']=time.monotonic()
         if state['active'] and released():
             payload=dict(p,heartbeat=time.time())
             if time.monotonic()-state.get('published',0)>=1:
@@ -407,7 +411,7 @@ def main():
             if not state['active'] or not released():
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or last:disconnect()
-                blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
+                state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
                 continue
             p=state['profile'];errors=[]
             if previous_frame:fps=.85*fps+.15/max(.001,now-previous_frame) if fps else 1/max(.001,now-previous_frame)
@@ -534,6 +538,7 @@ def main():
                 except Exception as e:
                     errors.append(k+': '+str(e))
                     if k!='mouse':disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
+            state['challenge']=challenge.public_status() if challenge_enabled else {}
             state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or 'no SDK devices')+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('active' if 'mouse' in last else 'not active')+(' | '+'; '.join(errors) if errors else '')
         challenge.cancel();disconnect()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
