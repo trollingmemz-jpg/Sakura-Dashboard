@@ -33,6 +33,9 @@ def main():
             self.keepalive_stop=threading.Event()
             self.keepalive_errors=queue.Queue()
             self.zones={}
+            self.saved_lighting={}
+            self.settings_path=Path(os.environ.get('XDG_CONFIG_HOME',str(Path.home()/'.config')))/'sakura-rgb'/'hardware-settings.json'
+            self.restore_pending=True
             self.worker=None
             self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
             self.maintenance.start()
@@ -101,6 +104,10 @@ def main():
             self.zone_test.clicked.connect(self.test_zones)
             row.addWidget(self.zone_test)
             row.addStretch()
+            self.settings_button=QPushButton('Save hardware settings')
+            self.settings_button.setEnabled(False)
+            self.settings_button.clicked.connect(self.save_hardware)
+            row.addWidget(self.settings_button)
             row.addWidget(self.export_button)
             layout.addLayout(row)
             self.status=QLabel('Ready')
@@ -160,12 +167,18 @@ def main():
             self.dpi_button.setEnabled(False)
             self.dpi_edit.setEnabled(False)
             self.export_button.setEnabled(False)
+            self.settings_button.setEnabled(False)
             self.table.clearSelection()
             self.status.setText('Discovering and initialising native lighting drivers…')
             self.zone_choice.setEnabled(False)
             self.zone_test.setEnabled(False)
             def work():
-                try:self.results.put(self.engine.initialise())
+                try:
+                    result=self.engine.initialise()
+                    if result['status']=='ready' and self.restore_pending:
+                        self.restore_pending=False
+                        self.restore_hardware()
+                    self.results.put(result)
                 except Exception as e:self.results.put({'status':'failed','attempts':0,'error':type(e).__name__})
             self.worker=threading.Thread(target=work,daemon=True)
             self.worker.start()
@@ -187,6 +200,7 @@ def main():
             self.scan_button.setEnabled(True)
             self.compat_button.setEnabled(True)
             self.export_button.setEnabled(True)
+            self.settings_button.setEnabled(not self.compatibility)
             self.selection()
             ram_count=sum(d.kind=='RAM RGB' for d in self.engine.devices)
             ram_ready=sum(d.kind=='RAM RGB' and self.engine.writable(d) for d in self.engine.devices)
@@ -215,6 +229,7 @@ def main():
                 QTimer.singleShot(0,self.refresh)
             elif box.clickedButton()==switch:
                 self.compatibility=True
+                self.settings_button.setEnabled(False)
                 self.dpi_button.setEnabled(False)
                 self.dpi_edit.setEnabled(False)
                 self.keepalive_stop.set()
@@ -445,6 +460,95 @@ def main():
             dialog.exec()
             timer.stop()
 
+        def hardware_key(self,d):
+            if not self.engine.writable(d):return None
+            if d.kind=='RAM RGB':return 'ram:'+d.identifier
+            if d.kind=='Linux LED':return 'led:'+d.identifier
+            if d.identifier not in ('046D:C33A','1B1C:1BFE','1B1C:1B3C') or d.interface!=1:return None
+            try:
+                node=(Path('/sys/class/hidraw')/Path(d.path).name/'device').resolve(strict=True)
+                fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
+                serial=fields.get('HID_UNIQ','').strip()
+                if not serial:
+                    usb=next(p for p in node.parents if (p/'idVendor').is_file() and (p/'idProduct').is_file())
+                    serial=(usb/'serial').read_text().strip() if (usb/'serial').is_file() else ''
+                return 'usb:'+d.identifier+':'+serial if serial else None
+            except (OSError,ValueError,StopIteration):return None
+
+        def remember_light(self,d,kind,value):
+            key=self.hardware_key(d)
+            if key:self.saved_lighting[key]={'kind':kind,'value':value}
+
+        def save_hardware(self):
+            if self.busy or self.compatibility:return
+            if not self.saved_lighting:
+                QMessageBox.information(self,'Hardware settings','Set lighting on your devices before saving.')
+                return
+            self.busy=True
+            try:
+                snapshot={'version':1,'lighting':dict(self.saved_lighting),'dpi':{}}
+                for d in self.engine.devices:
+                    if self.engine.harpoon_path(d) is None:continue
+                    key=self.hardware_key(d)
+                    if key:
+                        vals=self.engine.harpoon_dpi_runtime(d)
+                        snapshot['dpi'][key]=vals
+                self.settings_path.parent.mkdir(parents=True,exist_ok=True)
+                tmp=self.settings_path.with_suffix('.tmp')
+                tmp.write_text(json.dumps(snapshot,indent=2),encoding='utf-8')
+                tmp.replace(self.settings_path)
+                self.status.setText(f'Saved {len(snapshot["lighting"])} lighting devices and {len(snapshot["dpi"])} DPI configurations. Restart to test.')
+            except (OSError,ValueError,TypeError) as exc:
+                QMessageBox.warning(self,'Hardware settings',str(exc))
+            finally:self.busy=False
+
+        def restore_hardware(self):
+            if not self.settings_path.exists():return
+            try:
+                data=json.loads(self.settings_path.read_text(encoding='utf-8'))
+                if not isinstance(data,dict) or data.get('version')!=1 or not isinstance(data.get('lighting'),dict) or not isinstance(data.get('dpi'),dict):
+                    raise ValueError('Invalid hardware snapshot')
+            except (OSError,ValueError,TypeError) as exc:
+                self.engine.notes.append('Saved hardware settings unavailable: '+str(exc))
+                return
+            devices={}
+            for d in self.engine.devices:
+                key=self.hardware_key(d)
+                if key:devices.setdefault(key,[]).append(d)
+            restored=0
+            for key,entry in data['dpi'].items():
+                matches=devices.get(key,[])
+                if len(matches)!=1:continue
+                d=matches[0]
+                try:
+                    if self.engine.harpoon_path(d) is None or not isinstance(entry,list) or len(entry)!=6 or any(not isinstance(pair,list) or len(pair)!=2 or any(type(v) is not int or not 100<=v<=6000 for v in pair) for pair in entry):
+                        raise ValueError('Invalid DPI snapshot')
+                    current=self.engine.harpoon_dpi_runtime(d)
+                    for i,pair in enumerate(entry):
+                        if tuple(pair)!=tuple(current[i]):self.engine.harpoon_dpi_write(d,i,*pair)
+                    self.engine.notes.append('Saved Harpoon DPI values restored.')
+                except (OSError,ValueError,TypeError) as exc:self.engine.notes.append('DPI restoration failed: '+str(exc))
+            for key,entry in data['lighting'].items():
+                matches=devices.get(key,[])
+                if len(matches)!=1:
+                    self.engine.notes.append('Saved lighting device unavailable or ambiguous.')
+                    continue
+                d=matches[0]
+                try:
+                    kind,value=entry['kind'],entry['value']
+                    if kind=='zones' and (d.kind=='RAM RGB' or self.engine.keyboard_path(d) is not None):
+                        self.apply_zones(d,value)
+                    elif kind=='brightness' and self.engine.g413_path(d) is not None:
+                        self.engine.g413_brightness(d,value)
+                        self.remember_light(d,kind,value)
+                    elif kind=='rgb' and (self.engine.harpoon_path(d) is not None or d.kind=='Linux LED'):
+                        self.engine.set_color_retry(d,tuple(value))
+                        self.remember_light(d,kind,value)
+                    else:raise ValueError('Snapshot driver mismatch')
+                    restored+=1
+                except (OSError,ValueError,TypeError,KeyError) as exc:self.engine.notes.append('Lighting restoration failed: '+str(exc))
+            self.engine.notes.append(f'Saved hardware lighting restored: {restored}/{len(data["lighting"])} devices.')
+
         def zone_key(self,d):
             return (d.kind,d.identifier,d.path)
 
@@ -454,6 +558,7 @@ def main():
             else:
                 self.engine.keyboard_zones(d,zones)
             self.zones[self.zone_key(d)]=list(zones)
+            self.remember_light(d,'zones',list(zones))
 
         def test_zones(self):
             if self.compatibility:
@@ -500,6 +605,7 @@ def main():
                 if ok:
                     try:
                         self.engine.g413_brightness(d,round(level*255/100))
+                        self.remember_light(d,'brightness',round(level*255/100))
                         self.status.setText(f'G413 brightness set to {level}%.')
                     except (OSError,ValueError) as exc:QMessageBox.warning(self,'G413 lighting',str(exc))
                 return
@@ -513,7 +619,9 @@ def main():
                     if index:zones[index-1]=rgb
                     else:zones=[rgb]*10
                     self.apply_zones(d,zones)
-                else:self.engine.set_color_retry(d,rgb)
+                else:
+                    self.engine.set_color_retry(d,rgb)
+                    self.remember_light(d,'rgb',rgb)
                 self.color=color
                 self.status.setText('Colour applied.')
             except OSError as e:
