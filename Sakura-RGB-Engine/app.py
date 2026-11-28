@@ -1,4 +1,5 @@
 import sys
+import time
 import json
 import os
 import threading
@@ -544,8 +545,17 @@ def main():
                     elif kind=='rgb' and (self.engine.harpoon_path(d) is not None or d.kind=='Linux LED'):
                         self.engine.set_color_retry(d,tuple(value))
                         self.remember_light(d,kind,value)
+                        if self.engine.harpoon_path(d) is not None:
+                            with self.engine.lock:
+                                identity=self.engine.mouse_identity(d)
+                                if identity in self.engine.mouse_frames:
+                                    self.engine.mouse_restore.add(identity)
+                                    self.engine.mouse_restore_attempts.pop(identity,None)
+                                    self.engine.resume_at=time.monotonic()+1.0
+                                    self.engine.notes.append('Saved Harpoon RGB: scheduled delayed restoration')
                     else:raise ValueError('Snapshot driver mismatch')
                     restored+=1
+                    self.engine.notes.append(f'Saved lighting report sent: {d.name} ({d.identifier}) — {kind}')
                 except (OSError,ValueError,TypeError,KeyError) as exc:self.engine.notes.append('Lighting restoration failed: '+str(exc))
             self.engine.notes.append(f'Saved hardware lighting restored: {restored}/{len(data["lighting"])} devices.')
 
