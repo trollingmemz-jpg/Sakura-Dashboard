@@ -57,6 +57,8 @@ class Engine:
         self.sleep_offset = self.suspend_offset()
         self.resume_at = 0.0
         self.dpi_feedback = {}
+        self.g413_frames = {}
+        self.g413_next = 0.0
         self.lock = threading.RLock()
     def initialise(self, attempts=3, delay=.5):
         """Discover and initialise supported devices; CLI scan remains read-only."""
@@ -111,12 +113,25 @@ class Engine:
             return p
         except (OSError,ValueError,KeyError):return None
 
+    def g413_identity(self,device):
+        p=self.g413_path(device)
+        if p is None:return None
+        try:
+            node=(Path('/sys/class/hidraw')/p.name/'device').resolve(strict=True)
+            fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
+            serial=fields.get('HID_UNIQ','').strip()
+            if not serial:return None
+            return serial,(str(node),str(p),p.stat().st_rdev)
+        except (OSError,ValueError):return None
+
     def g413_brightness(self,device,level):
         if not any(d is device for d in self.devices):raise ValueError('Unknown device')
         if type(level) is not int or not 0<=level<=255:raise ValueError('Expected brightness 0–255')
         with self.lock:
             p=self.g413_path(device)
             if p is None:raise OSError('G413 lighting interface unavailable')
+            identity=self.g413_identity(device)
+            if identity is None:raise OSError('G413 identity unavailable')
             # HID++ static keys effect, volatile storage. Protocol reference:
             # https://github.com/MatMoul/g810-led/blob/master/src/classes/Keyboard.cpp
             report=bytes((0x11,0xff,0x0c,0x3c,0,1 if level else 0,level,0,0,0,0,0,0,0,0x64,0,0,0,0,0))
@@ -125,6 +140,8 @@ class Engine:
                 if os.fstat(fd).st_rdev!=p.stat().st_rdev or self.g413_path(device)!=p:raise OSError('G413 interface changed')
                 if os.write(fd,report)!=len(report):raise OSError('Incomplete G413 report')
             finally:os.close(fd)
+            serial,generation=identity
+            self.g413_frames[serial]={'level':level,'generation':generation,'row':device}
 
     def harpoon_path(self, device):
         return self.hid_output_path(device,0x1b3c)
@@ -174,6 +191,7 @@ class Engine:
     def close(self):
         with self.lock:
             self.dpi_feedback.clear()
+            self.g413_frames.clear()
             self.mouse_frames.clear()
             self.mouse_rows.clear()
             self.mouse_restore.clear()
@@ -270,6 +288,38 @@ class Engine:
                     raise OSError('Keyboard disconnected; rescan hardware')
                 self.keyboard_zones(device,zones)
             self.maintain_dpi_feedback()
+            self.maintain_g413()
+
+    def maintain_g413(self):
+        # Only restore previously assigned brightness, never initialise unrelated devices.
+        now=time.monotonic()
+        if not self.g413_frames or now<self.g413_next:return
+        self.g413_next=now+1.0
+        probe=Engine(self.led_root)
+        probe.scan_linux_hid()
+        for serial,state in list(self.g413_frames.items()):
+            matches=[]
+            for fresh in probe.devices:
+                ident=probe.g413_identity(fresh)
+                if ident is not None and ident[0]==serial:matches.append((fresh,ident[1]))
+            if len(matches)!=1:
+                state['generation']=None
+                continue
+            fresh,generation=matches[0]
+            if generation==state['generation']:continue
+            row=state['row']
+            if not any(d is row for d in self.devices):
+                candidates=[d for d in self.devices if self.g413_identity(d)==(serial,generation)]
+                if len(candidates)!=1:continue
+                row=candidates[0]
+            row.path=fresh.path
+            try:
+                self.g413_brightness(row,state['level'])
+                self.notes.append('G413 reconnected: previous brightness report sent')
+            except (OSError,ValueError) as exc:
+                state['generation']=None
+                self.notes.append('G413 reconnect restoration failed: '+str(exc))
+                self.g413_next=now+3.0
 
     def maintain_dpi_feedback(self):
         # Leave the firmware's own DPI stage colour visible before restoring RGB.
