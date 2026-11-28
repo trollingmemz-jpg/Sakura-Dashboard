@@ -515,7 +515,7 @@ class Dashboard(QWidget):
    preview=QCheckBox('Animated ripple preview');preview.setChecked(True);outer.addWidget(preview)
    def animate():
     distances=[math.hypot(d.scenePos().x()-origin.pos().x(),d.scenePos().y()-origin.pos().y()) for dots in leds.values() for d in dots]
-    far=max(distances,default=1);age=time.monotonic()%1.1;front=math.expm1(2*min(age,.85)/.75)/math.expm1(2)
+    far=max(distances,default=1);age=time.monotonic()%1.1;front=min(age,.85)/.75
     for dots in leds.values():
      for dot in dots:
       distance=math.hypot(dot.scenePos().x()-origin.pos().x(),dot.scenePos().y()-origin.pos().y())/max(90,far)
