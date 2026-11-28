@@ -399,19 +399,26 @@ def main():
         if not state['active'] and not start.isEnabled(): end()
     timer=QTimer(win);timer.timeout.connect(tick);timer.start(150)
     def worker():
-        client=None; devices={}; last={};retry=0
+        client=None; mouse_client=None;mouse_device=None;mouse_retry=0.;mouse_error=''; devices={}; last={};retry=0
         def disconnect():
             nonlocal client,devices
             if client:
                 try: client.disconnect()
                 except Exception: pass
             client=None;devices={};last.clear()
+        def disconnect_mouse():
+            nonlocal mouse_client,mouse_device
+            if mouse_client:
+                try:mouse_client.disconnect()
+                except Exception:pass
+            mouse_client=None;mouse_device=None;last.pop('mouse',None)
         multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic();deadline=now+(1/rate if headless else 1/30 if transitions else .12)
             if not state['active'] or not released():
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or last:disconnect()
+                if mouse_client:disconnect_mouse()
                 state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
                 continue
             p=state['profile'];errors=[]
@@ -430,6 +437,16 @@ def main():
                     if ks:devices['keyboard']=ks[0]
                     for i,d in enumerate(rs[:2]):devices['ram'+str(i+1)]=d
                 except Exception as e:disconnect();errors.append(str(e))
+            if p.get('mouse',{}).get('enabled') and mouse_device is None and now>=mouse_retry:
+                mouse_retry=now+5
+                try:
+                    from openrgb import OpenRGBClient
+                    mouse_client=OpenRGBClient('127.0.0.1',6742)
+                    matches=[d for d in mouse_client.devices if int(d.type)==6 and 'harpoon' in d.name.lower() and len(d.leds)>0]
+                    if len(matches)!=1:raise RuntimeError('Harpoon not uniquely detected on SDK 6742')
+                    mouse_device=matches[0];mouse_error='';last.pop('mouse',None)
+                except Exception as e:
+                    disconnect_mouse();mouse_error=str(e)
             if receiver:
                 for _ in range(16):
                     try:packet=json.loads(receiver.recv(16384))
@@ -530,7 +547,13 @@ def main():
                 signature=tuple(values)
                 if last.get(k)==signature and not (k=='keyboard' and cal_zone is not None and (read(CONFIG/'visor-calibration-status.json',{}).get('token'),read(CONFIG/'visor-calibration-status.json',{}).get('zone'))!=(calibration['token'],cal_zone)):continue
                 try:
-                    if k=='mouse':mouse_write(values[0])
+                    if k=='mouse':
+                        if mouse_device is not None:
+                            from openrgb.utils import RGBColor
+                            mouse_device.set_colors([RGBColor(*values[0]) for _ in mouse_device.leds],fast=True)
+                        else:
+                            # Preserve the existing CKB-Next path when no OpenRGB mouse is available.
+                            mouse_write(values[0])
                     elif k in devices:
                         from openrgb.utils import RGBColor
                         d=devices[k];d.set_colors([RGBColor(*rgb) for rgb in values],fast=True)
@@ -540,10 +563,13 @@ def main():
                         save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,keyboard=devices[k].name,serial=str(getattr(devices[k].metadata,'serial',''))))
                 except Exception as e:
                     errors.append(k+': '+str(e))
-                    if k!='mouse':disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
+                    if k=='mouse':
+                        if mouse_client:disconnect_mouse();mouse_retry=now+5
+                        mouse_error=str(e);last.pop('mouse',None)
+                    else:disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
             state['challenge']=challenge.public_status() if challenge_enabled else {}
-            state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or 'no SDK devices')+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('active' if 'mouse' in last else 'not active')+(' | '+'; '.join(errors) if errors else '')
-        challenge.cancel();disconnect()
+            state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or 'no SDK devices')+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
+        challenge.cancel();disconnect();disconnect_mouse()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     def close():
         halt.set();state['active']=False;mobile_status.unlink(missing_ok=True)
