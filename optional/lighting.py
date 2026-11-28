@@ -383,15 +383,19 @@ def main():
                 # Centre ripple responds to concentrated low-end energy as well
                 # as attacks; sustained bass can emit a spaced train of waves.
                 if effect_name in ('Centre ripple','Custom path','Canvas ripple'):
-                    low=sorted(bars[:8],reverse=True)
-                    low_energy=sum(low[:3])/3
-                    reference=max(.25,gain_peak) if meta['adaptive'] else 1.
-                    raw=min(1.,low_energy/reference)
+                    # Spectrum bands are logarithmic, starting at 40 Hz.
+                    # Compare approximate linear amplitudes, not log-display heights.
+                    low=max(bars[:14],default=0.)  # approximately 40–114 Hz
+                    other=max(bars[18:],default=0.)  # approximately 154 Hz and up
+                    low_amp=10**((low*60-65)/20) if low>0 else 0.
+                    other_amp=10**((other*60-65)/20) if other>0 else 0.
+                    bass_present=low>=.24 and low_amp>=.45*other_amp
+                    raw=min(1.,max(0.,(low-.20)/.65)) if bass_present else 0.
                     ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.065)))
                     ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
                     strength=ripple_level
                     onset=strength>max(.09,ripple_floor+.045)
-                    trigger=(onset and now-beat_at>=.23) or (strength>=.15 and now-beat_at>=.40)
+                    trigger=bass_present and ((onset and now-beat_at>=.23) or (strength>=.15 and now-beat_at>=.40))
                 else:
                     trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
                     strength=max(0.,min(1.,bass/max(.45,gain_peak)))
