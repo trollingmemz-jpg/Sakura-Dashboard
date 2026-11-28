@@ -4,7 +4,7 @@ import ctypes as C
 from ctypes import wintypes as W
 from keyboard_probe import capabilities
 
-def report_ids(path):
+def report_layout(path):
     # Windows HIDP_VALUE_CAPS is 72 bytes; ReportID is the third byte.
     kernel=C.WinDLL('kernel32',use_last_error=True)
     dll=C.WinDLL('hid',use_last_error=True)
@@ -27,7 +27,15 @@ def report_ids(path):
             if dll.HidP_GetValueCaps(2,buf,C.byref(count),data)!=0x00110000:
                 raise OSError('Cannot enumerate feature value capabilities')
             if count.value>16:raise ValueError('Unexpected capability count')
-            return sorted({buf[i*72+2] for i in range(count.value)})
+            rows=[]
+            for i in range(count.value):
+                b=bytes(buf[i*72:(i+1)*72])
+                rows.append({'report_id':b[2],
+                             'bit_size':int.from_bytes(b[18:20],'little'),
+                             'report_count':int.from_bytes(b[20:22],'little'),
+                             'bit_field':int.from_bytes(b[4:6],'little'),
+                             'usage_page':int.from_bytes(b[:2],'little')})
+            return rows
         finally:dll.HidD_FreePreparsedData(data)
     finally:kernel.CloseHandle(handle)
 
@@ -43,19 +51,36 @@ def snapshot():
     caps=capabilities(path.decode('utf-8') if isinstance(path,bytes) else path)
     if caps.get('FeatureReportByteLength')!=325 or caps.get('NumberFeatureValueCaps')!=3:
         raise RuntimeError('Unexpected mouse report layout')
-    ids=report_ids(path.decode('utf-8') if isinstance(path,bytes) else path)
-    if not ids or len(ids)>3:raise RuntimeError('Unexpected report IDs')
-    result={'device':'093A:2533','revision':256,'report_ids':ids,'reports':{},'errors':{}}
-    dev=hid.device()
+    path=path.decode('utf-8') if isinstance(path,bytes) else path
+    layout=report_layout(path)
+    ids=sorted({row['report_id'] for row in layout})
+    if ids!=[16,17,18]:raise RuntimeError('Unexpected mouse report IDs')
+    result={'device':'093A:2533','revision':256,'report_ids':ids,
+            'feature_layout':layout,'feature_buffer_length':325,'reports':{},'errors':{}}
+    kernel=C.WinDLL('kernel32',use_last_error=True)
+    dll=C.WinDLL('hid',use_last_error=True)
+    kernel.CreateFileW.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p,W.DWORD,W.DWORD,W.HANDLE]
+    kernel.CreateFileW.restype=W.HANDLE
+    kernel.CloseHandle.argtypes=[W.HANDLE]
+    dll.HidD_GetFeature.argtypes=[W.HANDLE,C.c_void_p,W.ULONG]
+    dll.HidD_GetFeature.restype=C.c_ubyte
+    def error_info():
+        code=C.get_last_error()
+        return {'winerror':code,'message':C.FormatError(code).strip() if code else 'No extended error available'}
+    handle=kernel.CreateFileW(path,0x80000000,3,None,3,0,None)
+    if handle in (None,C.c_void_p(-1).value):
+        result['open_error']=error_info()
+        return result
     try:
-        dev.open_path(path)
         for rid in ids:
-            try:
-                raw=bytes(dev.get_feature_report(rid,325))
-                if not raw or raw[0]!=rid:raise ValueError('Unexpected report ID')
-                result['reports'][str(rid)]=raw.hex()
-            except Exception as exc:result['errors'][str(rid)]=type(exc).__name__+': '+str(exc)
-    finally:dev.close()
+            buf=(C.c_ubyte*325)()
+            buf[0]=rid
+            C.set_last_error(0)
+            if dll.HidD_GetFeature(handle,buf,len(buf)):
+                result['reports'][str(rid)]=bytes(buf).hex()
+            else:
+                result['errors'][str(rid)]=error_info()
+    finally:kernel.CloseHandle(handle)
     return result
 
 def compare(before,after):
