@@ -31,7 +31,8 @@ jobs:
           python app.py --scan
       - name: Package portable executable
         run: |
-          $options = @('--noconfirm','--clean','--onefile','--windowed','--name','Sakura-RGB-Engine-Beta','--collect-all','hid','--collect-submodules','openrgb')
+          Set-Content -Path beta-build.txt -Value $env:GITHUB_RUN_NUMBER -Encoding ascii
+          $options = @('--noconfirm','--clean','--onefile','--windowed','--name','Sakura-RGB-Engine-Beta','--add-data','beta-build.txt;.','--collect-all','hid','--collect-submodules','openrgb')
           if (Test-Path assets) { $options += @('--add-data','assets;assets') }
           python -m PyInstaller @options app.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
