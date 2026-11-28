@@ -185,12 +185,12 @@ def visor_frame(old,new,progress,brightness,direction=1,positions=None):
     """Sweep a narrow illuminated leading edge across the LED order."""
     if progress>=1 or len(old)!=len(new):return new
     t=max(0.,progress);u=(1-math.cos(math.pi*t))/2
-    if len(new)==1 and not positions:
+    if len(new)==1:
         return [tuple(round(a+(b-a)*u) for a,b in zip(old[0],new[0]))]
     front=-.18+1.36*u
     result=[]
     for i,(a,b) in enumerate(zip(old,new)):
-        x=positions[i] if positions and len(positions)==len(new) else i/max(1,len(new)-1)
+        x=i/max(1,len(new)-1)
         if direction<0:x=1-x
         mix=max(0.,min(1.,(front-x)/.10+.5))
         edge=max(0.,1-abs(x-front)/.12)*math.sin(math.pi*t)*.48
@@ -444,7 +444,6 @@ def main():
                 except OSError:pass
             if now-canvas_checked>=.5:
                 canvas_layout=read(CONFIG/'lighting-canvas.json',{});canvas_checked=now
-            layout_positions=canvas_positions(canvas_layout,{k:n for k,n in counts.items() if p.get(k,{}).get('enabled')}) if isinstance(canvas_layout,dict) and canvas_layout.get('devices') else {}
             if effect_name=='Custom path' and now-path_checked>=.5:
                 path_segments=read(CONFIG/'light-path.json',[]);path_checked=now
             enabled_counts={k:n for k,n in counts.items() if p.get(k,{}).get('enabled')}
@@ -482,7 +481,7 @@ def main():
                 if k in transitions:
                     started,old_values,direction=transitions[k];progress=(now-started)/1.2
                     if progress>=1 or len(old_values)!=len(values):transitions.pop(k,None)
-                    else:values=visor_frame(old_values,values,progress,power,direction,layout_positions.get(k))
+                    else:values=visor_frame(old_values,values,progress,power,direction)
                 if k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
                 signature=tuple(values)
                 if last.get(k)==signature:continue
