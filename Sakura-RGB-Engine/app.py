@@ -19,7 +19,7 @@ def main():
     from PySide6.QtGui import QColor, QIcon, QPixmap
     from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
         QLabel, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
-        QAbstractItemView, QColorDialog, QFileDialog, QMessageBox, QComboBox, QInputDialog)
+        QAbstractItemView, QColorDialog, QFileDialog, QMessageBox, QComboBox, QInputDialog, QDialog, QSpinBox, QGridLayout, QCheckBox, QLineEdit)
 
     assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))/'assets'
     class Window(QWidget):
@@ -305,50 +305,145 @@ def main():
             try:
                 profiles=json.loads(path.read_text()) if path.exists() else {}
                 if not isinstance(profiles,dict):raise ValueError('Invalid profile file')
-                action,ok=QInputDialog.getItem(self,'Harpoon DPI profiles','Action',['Edit one stage','Save current DPI profile','Apply saved DPI profile'],0,False)
-                if not ok:return
-                if action=='Edit one stage':
-                    values=self.engine.harpoon_dpi_runtime(d)
-                    stage,ok=QInputDialog.getItem(self,'Edit DPI','Stage',[f'{i}: {x} x {y}' for i,(x,y) in enumerate(values)],0,False)
-                    if not ok:return
-                    i=int(stage.split(':')[0])
-                    x,ok=QInputDialog.getInt(self,'Edit DPI','X DPI',values[i][0],100,6000,100)
-                    if not ok:return
-                    y,ok=QInputDialog.getInt(self,'Edit DPI','Y DPI',x,100,6000,100)
-                    if not ok:return
-                    self.engine.harpoon_dpi_write(d,i,x,y)
-                    self.status.setText(f'Stage {i}: {x} x {y} DPI — readback verified.')
-                elif action=='Save current DPI profile':
-                    name,ok=QInputDialog.getText(self,'Save DPI profile','Profile name')
-                    if not ok or not name.strip():return
-                    name=name.strip()
-                    if name in profiles and QMessageBox.question(self,'Replace profile',f'Replace {name}?')!=QMessageBox.StandardButton.Yes:return
-                    profiles[name]=self.engine.harpoon_dpi_runtime(d)
+                values=self.engine.harpoon_dpi_runtime(d)
+            except (OSError,ValueError,TypeError) as exc:
+                QMessageBox.warning(self,'DPI editor',str(exc))
+                return
+            dialog=QDialog(self)
+            dialog.setWindowTitle('Sakura — Harpoon DPI Studio')
+            dialog.resize(680,470)
+            layout=QVBoxLayout(dialog)
+            title=QLabel('HARPOON / DPI')
+            title.setStyleSheet('font-size:24px;font-weight:bold;color:#f478d7;')
+            layout.addWidget(title)
+            active=QLabel('Active stage: reading…')
+            layout.addWidget(active)
+            grid=QGridLayout()
+            for i,label in enumerate(('Stage','Horizontal DPI','Vertical DPI','Link axes','')):
+                grid.addWidget(QLabel(label),0,i)
+            axes=[]
+            stage_labels=[]
+            baseline=list(values)
+            status=QLabel('Changes are volatile until saved as a local preset.')
+            status.setWordWrap(True)
+            def read_stage():
+                try:
+                    stage=self.engine.harpoon_dpi_query(d,2,1,timeout=.12,quiet=True)[4]
+                    active.setText(f'Active stage: {stage}')
+                    for i,label in enumerate(stage_labels):
+                        label.setStyleSheet('color:#f478d7;font-weight:bold;' if i==stage else '')
+                except (OSError,ValueError,StopIteration):
+                    active.setText('Active stage: unavailable')
+            def apply_one(i):
+                sx,sy,link=axes[i]
+                try:
+                    pair=(sx.value(),sy.value())
+                    self.engine.harpoon_dpi_write(d,i,*pair)
+                    baseline[i]=pair
+                    status.setText(f'Stage {i}: {pair[0]} × {pair[1]} DPI — verified.')
+                    return True
+                except (OSError,ValueError) as exc:
+                    status.setText(f'Stage {i}: {exc}')
+                    return False
+            for i,(x,y) in enumerate(values):
+                label=QLabel(f'Stage {i}')
+                stage_labels.append(label)
+                sx,sy=QSpinBox(),QSpinBox()
+                for spin,v in ((sx,x),(sy,y)):
+                    spin.setRange(100,6000)
+                    spin.setSingleStep(100)
+                    spin.setValue(v)
+                link=QCheckBox()
+                link.setChecked(x==y)
+                sy.setEnabled(not link.isChecked())
+                sx.valueChanged.connect(lambda v,sy=sy,link=link:sy.setValue(v) if link.isChecked() else None)
+                def linked(on,sx=sx,sy=sy):
+                    sy.setEnabled(not on)
+                    if on:sy.setValue(sx.value())
+                link.toggled.connect(linked)
+                axes.append((sx,sy,link))
+                apply=QPushButton('Apply')
+                apply.clicked.connect(lambda checked=False,i=i:apply_one(i))
+                for j,w in enumerate((label,sx,sy,link,apply)):grid.addWidget(w,i+1,j)
+            layout.addLayout(grid)
+            def apply_all():
+                count=0
+                for i,(sx,sy,_) in enumerate(axes):
+                    if (sx.value(),sy.value())!=baseline[i]:
+                        if not apply_one(i):
+                            status.setText(f'{count} changed stages verified before failure. '+status.text())
+                            return
+                        count+=1
+                status.setText(f'{count} changed stages applied and verified.')
+            def fill(vals):
+                if not isinstance(vals,list) or len(vals)!=6 or any(not isinstance(v,(list,tuple)) or len(v)!=2 or any(type(n) is not int or not 100<=n<=6000 for n in v) for v in vals):raise ValueError('Invalid DPI profile')
+                for (sx,sy,link),(x,y) in zip(axes,vals):
+                    link.setChecked(False)
+                    sx.setValue(x)
+                    sy.setValue(y)
+                    link.setChecked(x==y)
+            def refresh_values():
+                try:
+                    vals=self.engine.harpoon_dpi_runtime(d)
+                    fill(vals)
+                    baseline[:]=vals
+                    status.setText('Hardware values refreshed.')
+                except (OSError,ValueError) as exc:status.setText(str(exc))
+            controls=QHBoxLayout()
+            for label,callback in [('Apply changed stages',apply_all),('Read hardware',refresh_values)]:
+                button=QPushButton(label)
+                button.clicked.connect(callback)
+                controls.addWidget(button)
+            layout.addLayout(controls)
+            presetrow=QHBoxLayout()
+            presets=QComboBox()
+            presets.addItems(sorted(profiles))
+            name=QLineEdit()
+            name.setPlaceholderText('New profile name')
+            def load():
+                try:
+                    fill(profiles[presets.currentText()])
+                    status.setText('Preset loaded into editor. Apply to change hardware.')
+                except (KeyError,ValueError) as exc:status.setText(str(exc))
+            def save():
+                key=name.text().strip()
+                if not key:
+                    status.setText('Enter a profile name.')
+                    return
+                if key in profiles and QMessageBox.question(dialog,'Replace profile',f'Replace {key}?')!=QMessageBox.StandardButton.Yes:return
+                try:
+                    updated=dict(profiles)
+                    updated[key]=[[sx.value(),sy.value()] for sx,sy,_ in axes]
                     path.parent.mkdir(parents=True,exist_ok=True)
                     tmp=path.with_suffix('.tmp')
-                    tmp.write_text(json.dumps(profiles,indent=2))
+                    tmp.write_text(json.dumps(updated,indent=2))
                     tmp.replace(path)
-                    self.status.setText('DPI profile saved locally.')
-                else:
-                    if not profiles:
-                        QMessageBox.information(self,'DPI profiles','No saved profiles.')
-                        return
-                    name,ok=QInputDialog.getItem(self,'Apply DPI profile','Profile',sorted(profiles),0,False)
-                    if not ok:return
-                    values=profiles[name]
-                    if not isinstance(values,list) or len(values)!=6 or any(not isinstance(v,list) or len(v)!=2 or any(type(n) is not int or not 100<=n<=6000 for n in v) for v in values):raise ValueError('Invalid DPI profile')
-                    if QMessageBox.question(self,'Apply profile',f'Apply all six volatile DPI stages from {name}?')!=QMessageBox.StandardButton.Yes:return
-                    completed=0
-                    try:
-                        for i,(x,y) in enumerate(values):
-                            self.engine.harpoon_dpi_write(d,i,x,y)
-                            completed+=1
-                    except (OSError,ValueError) as exc:
-                        raise OSError(f'{completed}/6 stages verified; remaining stages not attempted: {exc}') from exc
-                    self.status.setText(f'DPI profile {name} applied — six stages verified.')
-            except (OSError,ValueError,TypeError) as exc:
-                self.engine.notes.append('DPI profile operation failed: '+str(exc))
-                QMessageBox.warning(self,'DPI profiles',str(exc))
+                    profiles.update(updated)
+                    presets.clear()
+                    presets.addItems(sorted(profiles))
+                    presets.setCurrentText(key)
+                    status.setText('Editor values saved as a local profile.')
+                except OSError as exc:status.setText(str(exc))
+            for w in (presets,):
+                presetrow.addWidget(w)
+            load_button=QPushButton('Load')
+            load_button.clicked.connect(load)
+            presetrow.addWidget(load_button)
+            presetrow.addWidget(name)
+            save_button=QPushButton('Save profile')
+            save_button.clicked.connect(save)
+            presetrow.addWidget(save_button)
+            layout.addLayout(presetrow)
+            layout.addWidget(status)
+            close=QPushButton('Close')
+            close.clicked.connect(dialog.accept)
+            layout.addWidget(close)
+            timer=QTimer(dialog)
+            timer.timeout.connect(read_stage)
+            timer.start(1000)
+            read_stage()
+            dialog.exec()
+            timer.stop()
 
         def zone_key(self,d):
             return (d.kind,d.identifier,d.path)
