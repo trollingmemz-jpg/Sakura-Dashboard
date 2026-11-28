@@ -25,18 +25,36 @@ class Device:
     usage: int = 0
     path: str = ''
 
+# Wire protocol reference: OpenRGB CorsairDRAMController, Adam Honse and Erik Gilling.
+# Direct RGB frames only; no SPD or persistent configuration writes.
+def crc8(data):
+    crc=0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc=((crc<<1)^0x07)&255 if crc&128 else (crc<<1)&255
+    return crc
+
+def ram_packet(zones):
+    if len(zones)!=10 or any(len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb) for rgb in zones):
+        raise ValueError('Expected ten RGB LED colours')
+    data=bytes([10])+bytes(v for rgb in zones for v in rgb)
+    return data+bytes([crc8(data)])
+
 class Engine:
     def __init__(self, led_root='/sys/class/leds'):
         self.led_root = Path(led_root)
         self.devices = []
         self.notes = []
         self.sessions = {}
+        self.ram_devices = {}
         self.lock = threading.RLock()
     def initialise(self, attempts=3, delay=.5):
         """Discover and initialise supported devices; CLI scan remains read-only."""
         for attempt in range(1, attempts+1):
             try:
                 self.scan()
+                if platform.system()=='Linux':self.scan_ram()
                 ready=[d for d in self.devices if self.writable(d)]
                 for d in ready:
                     if self.keyboard_path(d) is not None:
@@ -145,7 +163,66 @@ class Engine:
                     continue
                 self.keyboard_zones(device,session['zones'])
 
+    def ram_bus_allowed(self, number):
+        try:
+            name=(Path('/sys/class/i2c-adapter')/f'i2c-{number}'/'name').read_text().strip()
+            return name.startswith('SMBus PIIX4 adapter port ') and os.access(f'/dev/i2c-{number}',os.R_OK|os.W_OK)
+        except OSError:return False
+
+    def ram_identity(self,bus,address):
+        if bus.read_byte_data(address,0x43) not in (0x1a,0x1b,0x1c):return None
+        if bus.read_byte_data(address,0x44) not in (1,3,4):return None
+        bus.write_byte_data(address,0x61,0)
+        bus.write_byte_data(address,0x21,0)
+        info=bytes(bus.read_byte_data(address,0x40) for _ in range(32))
+        if crc8(info)!=bus.read_byte_data(address,0x42):return None
+        if int.from_bytes(info[:2],'little')!=0x1b1c or int.from_bytes(info[2:4],'little') not in (0x0100,0x0101):return None
+        return info[28]
+
+    def scan_ram(self):
+        self.ram_devices.clear()
+        if os.environ.get('SAKURA_RAM_TEST')!='1':return
+        try:
+            from smbus2 import SMBus
+        except ImportError:
+            self.notes.append('RAM test requires smbus2')
+            return
+        for adapter in sorted(Path('/sys/class/i2c-adapter').glob('i2c-*')):
+            number=int(adapter.name.split('-')[1])
+            if not self.ram_bus_allowed(number):continue
+            try:
+                with SMBus(number) as bus:
+                    for address in (*range(0x58,0x60),*range(0x18,0x20)):
+                        try:
+                            protocol=self.ram_identity(bus,address)
+                            if protocol is None:continue
+                            ident=f'{number}:{address:02X}'
+                            device=Device('Corsair Vengeance RGB Pro DDR4','RAM RGB',ident,
+                                f'Native RGB — 10 LEDs, protocol {protocol}' if protocol>=4 else f'Unsupported direct protocol {protocol}')
+                            self.devices.append(device)
+                            if protocol>=4:self.ram_devices[ident]=(number,address,device)
+                        except OSError:continue
+                        finally:time.sleep(.01)
+            except OSError as exc:self.notes.append(f'RAM bus {number}: {exc}')
+
+    def ram_zones(self, device, zones):
+        packet=ram_packet(zones)
+        with self.lock:
+            entry=self.ram_devices.get(device.identifier)
+            if entry is None or entry[2] is not device:raise ValueError('Unverified RAM controller')
+            number,address,_=entry
+            if not self.ram_bus_allowed(number) or address not in (*range(0x58,0x60),*range(0x18,0x20)):
+                raise OSError('RAM bus unavailable')
+            from smbus2 import SMBus
+            with SMBus(number) as bus:
+                protocol=self.ram_identity(bus,address)
+                if protocol is None or protocol<4:raise OSError('RAM identity verification failed')
+                bus.write_block_data(address,0x31,list(packet))
+
     def writable(self, device):
+        if device.kind=='RAM RGB':
+            entry=self.ram_devices.get(device.identifier)
+            return entry is not None and entry[2] is device
         if self.keyboard_path(device) is not None:return True
 
         if self.harpoon_path(device) is not None:return True
@@ -239,6 +316,9 @@ class Engine:
             raise ValueError('No verified writable driver for this device')
         if len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb):
             raise ValueError('Expected RGB bytes')
+        if device.kind=='RAM RGB':
+            self.ram_zones(device,[rgb]*10)
+            return
         if self.keyboard_path(device) is not None:
             self.keyboard_color(device,rgb)
             return
@@ -268,4 +348,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.6','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.7','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
