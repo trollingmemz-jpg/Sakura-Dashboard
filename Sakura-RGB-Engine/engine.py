@@ -440,6 +440,41 @@ class Engine:
                 if not self.writable(device):device.status='Native RGB unavailable — permission or device error'
                 self.devices.append(device)
             except OSError: continue
+    def harpoon_dpi_query(self, device, field):
+        # ckb-next NXP protocol: GET mouse field, onboard profile selector 1.
+        # Read only; do not claim onboard stage is the live hardware stage.
+        if field not in (2,5,*range(0xd0,0xd6)):raise ValueError('Unknown DPI field')
+        with self.lock:
+            p=self.harpoon_path(device)
+            if p is None:raise OSError('Harpoon interface unavailable')
+            header=bytes((0x0e,0x13,field,1))
+            fd=os.open(p,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
+            try:
+                if os.fstat(fd).st_rdev!=p.stat().st_rdev or self.harpoon_path(device)!=p:raise OSError('Mouse interface changed')
+                packet=b'\x00'+header+bytes(60)
+                if os.write(fd,packet)!=len(packet):raise OSError('Incomplete DPI query')
+                deadline=time.monotonic()+.4
+                while time.monotonic()<deadline:
+                    if not select.select([fd],[],[],max(0,deadline-time.monotonic()))[0]:break
+                    reply=os.read(fd,65)
+                    if len(reply)==65 and reply[0]==0:reply=reply[1:]
+                    if len(reply)>=12 and reply[:4]==header:return reply
+                raise OSError(f'No matching DPI reply for field {field:02x}')
+            finally:os.close(fd)
+
+    def harpoon_dpi_read(self,device):
+        with self.lock:
+            mask=self.harpoon_dpi_query(device,5)[4]&63
+            current=self.harpoon_dpi_query(device,2)[4]
+            stages=[]
+            for i in range(6):
+                reply=self.harpoon_dpi_query(device,0xd0+i)
+                stages.append({'stage':i,'enabled':bool(mask&(1<<i)),
+                    'x':int.from_bytes(reply[5:7],'little'),'y':int.from_bytes(reply[7:9],'little'),
+                    'rgb':list(reply[9:12])})
+            self.notes.append('Harpoon onboard DPI read: '+json.dumps({'stage':current,'stages':stages}))
+            return current,stages
+
     def write_mouse(self, device, rgb):
         harpoon=self.harpoon_path(device)
         if harpoon is None:raise OSError('Mouse interface unavailable')
