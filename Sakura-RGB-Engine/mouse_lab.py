@@ -57,6 +57,19 @@ def snapshot():
     if ids!=[16,17,18]:raise RuntimeError('Unexpected mouse report IDs')
     result={'device':'093A:2533','revision':256,'report_ids':ids,
             'feature_layout':layout,'feature_buffer_length':325,'reports':{},'errors':{}}
+    # Static analysis of the supplied OEM hiddriver.dll (PE32, 2014-10-08).
+    # SetFeature/GetFeature wrappers call HidD_SetFeature/GetFeature with
+    # report ID zero and a fixed nine-byte buffer. Do not replay these on
+    # a numbered-report device: the transport signatures do not match.
+    result['oem_dll_baseline']={
+        'sha256':'d0079da9a3305d08898328680c39ac5993fd4b5461939d019494b8ac4ba01d21',
+        'architecture':'x86',
+        'feature_report_id':0,
+        'feature_buffer_length':9,
+        'match':False,
+        'reason':'OEM wrapper uses unnumbered nine-byte reports; target advertises numbered reports 16–18 and 325-byte feature buffer.',
+        'write_enabled':False
+    }
     kernel=C.WinDLL('kernel32',use_last_error=True)
     dll=C.WinDLL('hid',use_last_error=True)
     kernel.CreateFileW.argtypes=[W.LPCWSTR,W.DWORD,W.DWORD,C.c_void_p,W.DWORD,W.DWORD,W.HANDLE]
