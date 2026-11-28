@@ -238,21 +238,23 @@ class Engine:
         probe.scan_linux_hid()
         for key in list(self.mouse_restore):
             candidates=[d for d in probe.devices if probe.mouse_identity(d)==key]
+            attempt=self.mouse_restore_attempts.get(key,0)+1
+            self.mouse_restore_attempts[key]=attempt
             try:
                 if len(candidates)!=1:raise OSError('Mouse not ready after resume')
                 fresh=candidates[0]
                 self.write_mouse(fresh,self.mouse_frames[key])
                 old=self.mouse_rows.get(key)
                 if old is not None and any(d is old for d in self.devices):old.path=fresh.path
+                self.notes.append(f'Mouse resume attempt {attempt}/3: lighting report sent')
+            except OSError as exc:
+                self.notes.append(f'Mouse resume attempt {attempt}/3 failed: {exc}')
+            # A successful write is not proof that firmware has finished
+            # restoring its onboard DPI profile. Reapply at 1, 3 and 5 seconds.
+            if attempt>=3:
                 self.mouse_restore.discard(key)
                 self.mouse_restore_attempts.pop(key,None)
-            except OSError as exc:
-                attempts=self.mouse_restore_attempts.get(key,0)+1
-                self.mouse_restore_attempts[key]=attempts
-                if attempts>=3:
-                    self.mouse_restore.discard(key)
-                    self.notes.append('Mouse resume restoration failed: '+str(exc))
-                else:self.resume_at=time.monotonic()+1.0
+        if self.mouse_restore:self.resume_at=time.monotonic()+2.0
 
     def maintain(self):
         # Desired frame survives a failed transport session.
