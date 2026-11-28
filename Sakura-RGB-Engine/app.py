@@ -17,7 +17,7 @@ def main():
     from PySide6.QtGui import QColor, QIcon, QPixmap
     from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
         QLabel, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
-        QAbstractItemView, QColorDialog, QFileDialog, QMessageBox, QComboBox)
+        QAbstractItemView, QColorDialog, QFileDialog, QMessageBox, QComboBox, QInputDialog)
 
     assets=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))/'assets'
     class Window(QWidget):
@@ -35,7 +35,7 @@ def main():
             self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
             self.maintenance.start()
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.8.0')
+            self.setWindowTitle('Sakura RGB Engine 0.8.2')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -259,6 +259,7 @@ def main():
             d=self.selected()
             enabled=not self.compatibility and d is not None and self.engine.writable(d)
             self.apply_button.setEnabled(enabled)
+            self.apply_button.setText('Set brightness' if enabled and self.engine.g413_path(d) is not None else 'Set colour')
             ram=enabled and d.kind=='RAM RGB'
             multi=enabled and (ram or self.engine.keyboard_path(d) is not None)
             self.zone_choice.setItemText(0,'All LEDs' if ram else 'All zones')
@@ -318,6 +319,14 @@ def main():
                 return
             d=self.selected()
             if self.compatibility or d is None or not self.engine.writable(d):return
+            if self.engine.g413_path(d) is not None:
+                level,ok=QInputDialog.getInt(self,'G413 red backlight','Brightness (%)',100,0,100,1)
+                if ok:
+                    try:
+                        self.engine.g413_brightness(d,round(level*255/100))
+                        self.status.setText(f'G413 brightness set to {level}%.')
+                    except (OSError,ValueError) as exc:QMessageBox.warning(self,'G413 lighting',str(exc))
+                return
             color=QColorDialog.getColor(self.color,self,'Choose lighting colour')
             if not color.isValid():return
             try:
