@@ -60,15 +60,15 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
             combined=0.
             for started,strength in waves:
                 age=now-started
-                if age<0 or age>=1.15:continue
+                if age<0 or age>=.85:continue
                 width=max(.055+.02*strength, .8/max(1,count-1)) if count>1 else .12
                 # Symmetric wavefronts accelerate exponentially from the centre.
-                front=.5*math.expm1(2.0*age/1.05)/math.expm1(2.0)
+                front=.5*math.expm1(2.0*age/.75)/math.expm1(2.0)
                 pulse=max(0.,1-abs(x-front)/width)
                 pulse=pulse*pulse*(3-2*pulse)
                 attack=min(1.,age/.075)
                 attack=attack*attack*(3-2*attack)
-                release=min(1.,max(0.,(1.15-age)/.10))
+                release=min(1.,max(0.,(.85-age)/.10))
                 amount=pulse*strength*attack*release
                 combined=max(combined,amount)
             result.append(tuple(round(c*brightness/100*combined) for c in base))
@@ -327,7 +327,7 @@ def main():
                     beat_at=now
                     ripples.append((now,strength))
                     ripples=ripples[-8:]
-                ripples=[wave for wave in ripples if now-wave[0]<1.15]
+                ripples=[wave for wave in ripples if now-wave[0]<.85]
                 bass_avg+=.04*(bass-bass_avg)
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
