@@ -305,9 +305,21 @@ def main():
             if chroma:
                 bars=chroma[1];meta=chroma[2];rate=meta['rate'];effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
                 bass=sum(bars[:12])/12;energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
-                if bass>max(.16,bass_avg+.075) and now-beat_at>.10:
+                # Centre ripple responds to concentrated low-end energy as well
+                # as attacks; sustained bass can emit a spaced train of waves.
+                if effect_name=='Centre ripple':
+                    low=sorted(bars[:8],reverse=True)
+                    low_energy=sum(low[:3])/3
+                    reference=max(.25,gain_peak) if meta['adaptive'] else 1.
+                    strength=min(1.,low_energy/reference)
+                    onset=low_energy>max(.035,bass_avg+.025)
+                    trigger=(strength>=.09 and onset and now-beat_at>=.12) or (strength>=.15 and now-beat_at>=.32)
+                else:
+                    trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
+                    strength=max(0.,min(1.,bass/max(.45,gain_peak)))
+                if trigger:
                     beat_at=now
-                    ripples.append((now,max(0.,min(1.,bass/max(.45,gain_peak)))))
+                    ripples.append((now,strength))
                     ripples=ripples[-8:]
                 ripples=[wave for wave in ripples if now-wave[0]<1.0]
                 bass_avg+=.04*(bass-bass_avg)
