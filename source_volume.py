@@ -62,3 +62,31 @@ def apply(owner,info,value,muted):
     if info[0][0]=='remote':return remote_apply(owner,info,value,muted)
     for r in streams():
         idx=str(r['index']);pulse('set-sink-input-volume',idx,str(value)+'%');pulse('set-sink-input-mute',idx,'1' if muted else '0')
+
+
+def visor_penalty(owner):
+    """Mute only an identified local Spotify stream; preserve its existing mute and volume.
+    Remote Connect is deliberately excluded: network failure can strand the device muted.
+    """
+    import time
+    changed=[]
+    def identity(row):
+        props=row.get('properties',{})
+        return (row.get('index'),props.get('object.serial'),props.get('application.process.id'),props.get('application.process.binary'))
+    try:
+        if owner.local_playing is not True or not owner.spotify_target:return
+        rows=streams()
+        # A unique stream with a stable PipeWire object identity is required.
+        if len(rows)!=1:return
+        row=rows[0];key=identity(row)
+        if not key[1] or row.get('mute',False):return
+        pulse('set-sink-input-mute',str(key[0]),'1');changed.append(key)
+        time.sleep(2)
+    except Exception:pass
+    finally:
+        for key in changed:
+            try:
+                current=next((r for r in streams() if identity(r)==key),None)
+                if current is not None and current.get('mute',False):pulse('set-sink-input-mute',str(key[0]),'0')
+            except Exception:pass
+        owner.visor_penalty_busy=False

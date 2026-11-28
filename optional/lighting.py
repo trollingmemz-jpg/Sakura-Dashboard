@@ -227,7 +227,7 @@ class VisorChallenge:
     EVENT=struct.Struct('@llHHi')
     def __init__(self):
         self.fd=None;self.target=None;self.deadline=0.;self.flash_until=0.;self.hit=False
-        self.score=0;self.streak=0;self.seen=0.;self.note='Waiting for a track skip';self.candidates=[];self.last_zone=None
+        self.score=0;self.streak=0;self.seen=0.;self.note='Waiting for a track skip';self.candidates=[];self.last_zone=None;self.failure_id=''
     def close(self):
         if self.fd is not None:
             try:os.close(self.fd)
@@ -240,12 +240,13 @@ class VisorChallenge:
         candidates=challenge_mapping(device)
         if not candidates:
             self.note='Challenge unavailable: calibrate keyboard zones first';return
-        self.candidates=candidates;self.score=0;self.streak=0
+        self.candidates=[(indices,[k for k in codes if k not in (58,69,70)]) for indices,codes in candidates];self.candidates=[(indices,codes) for indices,codes in self.candidates if codes];self.score=0;self.streak=0
+        if not self.candidates:self.note='No playable calibrated keys';return
         self.next_round(now)
     def round_seconds(self):return max(.35,1.0-.025*self.score)
     def public_status(self):
         phase='playing' if self.fd is not None else ('hit' if self.hit else 'miss') if self.target is not None else 'finished' if self.note.startswith('Game over') else 'idle'
-        return dict(phase=phase,score=self.score,level=self.score+1 if phase=='playing' else max(1,self.score+(0 if phase=='hit' else 1)),window_ms=round(self.round_seconds()*1000),note=self.note)
+        return dict(failure_id=self.failure_id,phase=phase,score=self.score,level=self.score+1 if phase=='playing' else max(1,self.score+(0 if phase=='hit' else 1)),window_ms=round(self.round_seconds()*1000),note=self.note)
     def next_round(self,now):
         # Reopen for each round so presses during the result flash cannot score.
         self.close()
@@ -278,7 +279,7 @@ class VisorChallenge:
                 self.hit=False;self.streak=0;self.flash_until=now+.24;self.close()
         if self.fd is None and now>=self.flash_until:
             if not self.hit:
-                self.cancel();self.note=f'Game over | Final score: {self.score}';return values
+                self.cancel();self.failure_id=str(time.time_ns());self.note=f'Game over | Final score: {self.score}';return values
             if not self.next_round(now):return values
             indices,codes=self.target
         values=list(values);level=max(0,min(255,round(brightness*2.55)))
@@ -491,7 +492,9 @@ def main():
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
                 # Ignore duplicate transport observations of the same skip.
-                if meta['command_at']-challenge.seen>.25 and challenge.target is None:challenge.start(devices['keyboard'],meta['command_at'],now)
+                if meta['command_at']-challenge.seen>.25:
+                    if challenge.target is not None:challenge.cancel();challenge.note='Cancelled by track change';challenge.seen=meta['command_at']
+                    else:challenge.start(devices['keyboard'],meta['command_at'],now)
                 else:challenge.seen=meta['command_at']
             for k in rows:
                 if headless and k.startswith('ram') and now-last_write.get(k,-100)<1/30:continue

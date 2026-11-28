@@ -10,7 +10,7 @@ from bloom import Bloom, paint_settings_petal
 from spotify_connect import Connect
 from inline_panel import InlinePanel
 from sakura_sounds import SakuraSounds
-from source_volume import add_volume
+from source_volume import add_volume, visor_penalty
 from media_direction import MediaDirection
 from mobile_panel import MobileCompanion
 from discord_connection import DiscordConnection
@@ -67,6 +67,7 @@ class Dashboard(QWidget):
   threading.Thread(target=self.poll_artwork,daemon=True).start()
   self.mobile=MobileCompanion(self)
   self.visor_score_label=QLabel(self);self.visor_score_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents);self.visor_score_label.setAlignment(Qt.AlignmentFlag.AlignCenter);self.visor_score_label.setStyleSheet('QLabel { background: #241b31; color: #f5d9ef; border: 1px solid #815c87; border-radius: 10px; padding: 7px 14px; font-weight: 600; font-size: 14px; }');self.visor_score_label.hide()
+  self.visor_failure_seen='';self.visor_penalty_busy=False
   self.visor_score_timer=QTimer(self);self.visor_score_timer.timeout.connect(self.refresh_visor_score);self.visor_score_timer.start(150)
 
  def refresh_visor_score(self):
@@ -78,6 +79,12 @@ class Dashboard(QWidget):
    if abs(time.time()-float(data['heartbeat']))>2:raise ValueError('stale status')
    phase=game.get('phase','idle');score=int(game.get('score',0));level=int(game.get('level',1));ms=int(game.get('window_ms',1000))
   except (OSError,ValueError,TypeError,KeyError,AttributeError):label.hide();return
+  failure=game.get('failure_id','')
+  if failure and failure!=self.visor_failure_seen:
+   self.visor_failure_seen=failure
+   if phase=='finished' and not self.visor_penalty_busy:
+    self.visor_penalty_busy=True
+    threading.Thread(target=visor_penalty,args=(self,),daemon=False).start()
   if phase not in ('playing','hit','miss','finished'):label.hide();return
   caption=f'VISOR  /  FINAL SCORE {score}  ·  Skip to retry' if phase=='finished' else f'VISOR  /  LEVEL {level}  ·  SCORE {score}  ·  {ms} ms'
   if label.text()!=caption:label.setText(caption);label.adjustSize()
