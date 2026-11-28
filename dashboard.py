@@ -106,7 +106,7 @@ class Dashboard(QWidget):
   self.room_pending=(tuple(QColor(color).getRgb()[:3]),room_devices,room_level) if room_enabled and room_devices else None
   if not room_enabled:self.room_status='Room sync disabled'
   try:
-   payload=dict(enabled=enabled,color=color,heartbeat=time.time(),bars=self.bars,effect=self.display_options.get('chroma_effect') if self.display_options.get('chroma_effect') in ('Spectrum','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=self.art_palette if self.display_options.get('album_theme') and not self.game_profile else [],adaptive=self.display_options.get('chroma_adaptive',True),rate=self.display_options.get('chroma_rate',30),visor=self.display_options.get('chroma_visor',True),visor_direction=self.visor_direction,visor_command_at=self.visor_command_at,visor_challenge=self.display_options.get('visor_challenge',False))
+   payload=dict(enabled=enabled,color=color,heartbeat=time.time(),bars=self.bars,effect=self.display_options.get('chroma_effect') if self.display_options.get('chroma_effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=self.art_palette if self.display_options.get('album_theme') and not self.game_profile else [],adaptive=self.display_options.get('chroma_adaptive',True),rate=self.display_options.get('chroma_rate',30),ripple_duration=self.display_options.get('ripple_duration',.75),visor=self.display_options.get('chroma_visor',True),visor_direction=self.visor_direction,visor_command_at=self.visor_command_at,visor_challenge=self.display_options.get('visor_challenge',False))
    if self.chroma_was_enabled!=enabled or (enabled and time.monotonic()-self.chroma_heartbeat>=.5):
     self.write_setting('dashboard-chroma.json',payload);self.chroma_heartbeat=time.monotonic()
    if enabled:
@@ -444,7 +444,9 @@ class Dashboard(QWidget):
   interpreter=Path.home()/'.local/share/sakura-game-sync/venv/bin/python'
   if not interpreter.is_file():interpreter=Path(sys.executable)
   hardware_visualiser=QCheckBox('Enable media-reactive hardware lighting');hardware_visualiser.setChecked(bool(view.get('hardware_visualiser',False)));features.addWidget(hardware_visualiser)
-  chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect') if view.get('chroma_effect') in ('Spectrum','Ambient flow','Album palette','Automatic') else 'Spectrum');features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect') if view.get('chroma_effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic') else 'Spectrum');features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  ripple_speed=QSlider(Qt.Orientation.Horizontal);ripple_speed.setRange(25,200);ripple_speed.setValue(round(100*float(view.get('ripple_duration',.75))))
+  ripple_label=QLabel();ripple_speed.valueChanged.connect(lambda v:ripple_label.setText(f'Ripple travel time: {v/100:.2f} s (left = faster)'));ripple_label.setText(f'Ripple travel time: {ripple_speed.value()/100:.2f} s (left = faster)');features.addWidget(ripple_label);features.addWidget(ripple_speed)
   studio_button=QPushButton('Open Lighting Studio');features.addWidget(studio_button)
   def open_lighting_studio():
    from PySide6.QtWidgets import QGraphicsView,QGraphicsScene,QGraphicsRectItem,QGraphicsEllipseItem,QGraphicsItem,QHBoxLayout,QDoubleSpinBox
@@ -512,7 +514,7 @@ class Dashboard(QWidget):
    def animate():
     positions=[dot.scenePos().x() for dots in leds.values() for dot in dots]
     lo=min(positions,default=0.);hi=max(positions,default=1.)
-    age=time.monotonic()%2;progress=min(1.,(age%1)/.6);direction=1 if age<1 else -1
+    age=time.monotonic()%3.2;progress=min(1.,(age%1.6)/1.2);direction=1 if age<1.6 else -1
     u=(1-math.cos(math.pi*progress))/2;front=-.18+1.36*u
     for dots in leds.values():
      for dot in dots:
@@ -526,7 +528,7 @@ class Dashboard(QWidget):
    timer=QTimer(editor);timer.timeout.connect(animate);timer.start(33)
    buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);outer.addWidget(buttons)
    def save_canvas():
-    result={'devices':{k:{'rect':[i.pos().x()/900,i.pos().y()/600,i.rect().width()/900,i.rect().height()/600,i.rotation()],'points':custom_points[k]} for k,i in devices.items()}}
+    result={'origin':data.get('origin',[.43,.65]),'devices':{k:{'rect':[i.pos().x()/900,i.pos().y()/600,i.rect().width()/900,i.rect().height()/600,i.rotation()],'points':custom_points[k]} for k,i in devices.items()}}
     try:
      root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(result,indent=2));tmp.replace(target)
     except OSError as exc:QMessageBox.warning(editor,'Cannot save canvas',str(exc));return
@@ -534,6 +536,66 @@ class Dashboard(QWidget):
    buttons.accepted.connect(save_canvas);buttons.rejected.connect(editor.reject)
    editor.exec();timer.stop()
   studio_button.clicked.connect(open_lighting_studio)
+  path_button=QPushButton('Edit custom lighting path');features.addWidget(path_button)
+  def edit_light_path():
+   from PySide6.QtWidgets import QListWidget,QHBoxLayout
+   root=Path.home()/'.config/sakura-lighting';target=root/'light-path.json'
+   labels={'keyboard':'Keyboard','mouse':'Mouse','ram1':'RAM 1','ram2':'RAM 2'}
+   try:counts=json.loads((root/'path-devices.json').read_text())
+   except (OSError,ValueError):counts={}
+   try:segments=json.loads(target.read_text())
+   except (OSError,ValueError):segments=[dict(device=k,start=0,end=0,reverse=False) for k in labels]
+   if not isinstance(segments,list):segments=[]
+   segments=[x for x in segments if isinstance(x,dict) and x.get('device') in labels]
+   editor=QDialog(dlg);editor.setWindowTitle('Sakura Lighting Path Editor');editor.resize(550,480)
+   outer=QVBoxLayout(editor)
+   note=QLabel('Build a continuous path across devices. Select a device and LED range, then add it to the path. LED numbers use hardware order. Zero to zero selects the entire device.');note.setWordWrap(True);outer.addWidget(note)
+   if not counts:
+    note2=QLabel('Enable media lighting first to discover actual LED counts. Whole-device paths can still be saved now.');note2.setWordWrap(True);outer.addWidget(note2)
+   listing=QListWidget();outer.addWidget(listing)
+   def redraw(index=-1):
+    listing.clear()
+    for j,item in enumerate(segments):
+     first=item.get('start',0);last=item.get('end',0)
+     detail='All LEDs' if first==last==0 else f'LED {first} to {last}'
+     listing.addItem(f"{j+1}. {labels[item['device']]} — {detail}"+(' (reversed)' if item.get('reverse') else ''))
+    if 0<=index<len(segments):listing.setCurrentRow(index)
+   form=QFormLayout();outer.addLayout(form)
+   device=QComboBox()
+   for k,label in labels.items():device.addItem(label+(' — '+str(counts[k])+' LEDs' if k in counts else ''),k)
+   form.addRow('Device',device)
+   first=QSpinBox();last=QSpinBox()
+   def limits():
+    n=max(0,int(counts.get(device.currentData(),0)))
+    for spin in (first,last):spin.setRange(0,n);spin.setValue(0)
+   device.currentIndexChanged.connect(limits);limits()
+   form.addRow('First LED (0 = all)',first);form.addRow('Last LED (0 = all)',last)
+   reverse=QCheckBox('Reverse this section');form.addRow(reverse)
+   controls=QHBoxLayout();outer.addLayout(controls)
+   def add_section():
+    if (first.value()==0)!=(last.value()==0):
+     QMessageBox.warning(editor,'LED range','Select two LED numbers or set both to zero.');return
+    if len(segments)>=128:return
+    segments.append(dict(device=device.currentData(),start=first.value(),end=last.value(),reverse=reverse.isChecked()));redraw(len(segments)-1)
+   def move(delta):
+    i=listing.currentRow();j=i+delta
+    if 0<=i<len(segments) and 0<=j<len(segments):
+     segments[i],segments[j]=segments[j],segments[i];redraw(j)
+   def remove():
+    i=listing.currentRow()
+    if 0<=i<len(segments):segments.pop(i);redraw(min(i,len(segments)-1))
+   for label,fn in [('Add section',add_section),('Move up',lambda:move(-1)),('Move down',lambda:move(1)),('Remove',remove)]:
+    button=QPushButton(label);button.clicked.connect(fn);controls.addWidget(button)
+   actions=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);outer.addWidget(actions)
+   def save_path():
+    if not segments:
+     QMessageBox.warning(editor,'Empty path','Add at least one section.');return
+    try:
+     root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(segments,indent=2));tmp.replace(target)
+    except OSError as exc:QMessageBox.warning(editor,'Cannot save path',str(exc));return
+    chroma_effect.setCurrentText('Custom path');editor.accept()
+   actions.accepted.connect(save_path);actions.rejected.connect(editor.reject);redraw();editor.exec()
+  path_button.clicked.connect(edit_light_path)
   chroma_rate=QComboBox();chroma_rate.addItems(['30 FPS — compatibility','60 FPS — low latency']);chroma_rate.setCurrentIndex(1 if view.get('chroma_rate',30)==60 else 0);features.addWidget(chroma_rate)
   room_sync=QCheckBox('Sync room lights with Chroma (album colours and audio)');room_sync.setChecked(bool(view.get('room_sync',False)));features.addWidget(room_sync)
   room_device=QLineEdit(str(view.get('room_device','bulb,cupboard')));features.addWidget(QLabel('Lightctl device names (comma-separated)'));features.addWidget(room_device)
@@ -616,7 +678,7 @@ class Dashboard(QWidget):
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
    game={k:v.isChecked() for k,v in controls.items()};game.update(combat=combat.text().strip(),device=device.currentText().strip(),threshold=threshold.value())
    self.write_setting('dashboard-game.request',game)
-   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),chroma_effect=chroma_effect.currentText(),chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
+   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),chroma_effect=chroma_effect.currentText(),ripple_duration=ripple_speed.value()/100,chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
   except OSError as e:QMessageBox.warning(self,'RGB settings',str(e))
   if not self.sync_status:self.sync_started=False;self.ensure_sync()
  def write_setting(self,name,data):
