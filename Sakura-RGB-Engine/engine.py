@@ -56,6 +56,7 @@ class Engine:
         self.mouse_restore_attempts = {}
         self.sleep_offset = self.suspend_offset()
         self.resume_at = 0.0
+        self.dpi_feedback = {}
         self.lock = threading.RLock()
     def initialise(self, attempts=3, delay=.5):
         """Discover and initialise supported devices; CLI scan remains read-only."""
@@ -172,6 +173,7 @@ class Engine:
 
     def close(self):
         with self.lock:
+            self.dpi_feedback.clear()
             self.mouse_frames.clear()
             self.mouse_rows.clear()
             self.mouse_restore.clear()
@@ -227,6 +229,7 @@ class Engine:
         offset=self.suspend_offset()
         if offset is not None:
             if self.sleep_offset is not None and offset-self.sleep_offset>.5:
+                self.dpi_feedback.clear()
                 self.mouse_restore=set(self.mouse_frames)
                 self.mouse_restore_attempts={}
                 self.resume_at=time.monotonic()+1.0
@@ -266,6 +269,37 @@ class Engine:
                 if device is None:
                     raise OSError('Keyboard disconnected; rescan hardware')
                 self.keyboard_zones(device,zones)
+            self.maintain_dpi_feedback()
+
+    def maintain_dpi_feedback(self):
+        # Leave the firmware's own DPI stage colour visible before restoring RGB.
+        for key,rgb in list(self.mouse_frames.items()):
+            if key in self.mouse_restore:continue
+            d=self.mouse_rows.get(key)
+            if d is None or not any(row is d for row in self.devices):continue
+            state=self.dpi_feedback.setdefault(key,{'stage':None,'due':None,'next':0.,'failures':0})
+            now=time.monotonic()
+            if now>=state['next']:
+                try:
+                    stage=self.harpoon_dpi_query(d,2,1,timeout=.12,quiet=True)[4]
+                    if not 0<=stage<6:raise OSError('Invalid DPI stage response')
+                    if state['stage'] is not None and stage!=state['stage']:
+                        state['due']=time.monotonic()+1.0
+                        self.notes.append(f'Harpoon DPI stage {stage}: native colour feedback for one second')
+                    state['stage']=stage
+                    state['failures']=0
+                    state['next']=time.monotonic()+.20
+                except (OSError,ValueError,StopIteration) as exc:
+                    state['failures']+=1
+                    state['next']=time.monotonic()+min(5.,.5*state['failures'])
+                    if state['failures']==3:self.notes.append('DPI feedback polling unavailable: '+str(exc))
+            if state['due'] is not None and time.monotonic()>=state['due']:
+                try:
+                    self.write_mouse(d,self.mouse_frames[key])
+                    state['due']=None
+                except OSError as exc:
+                    state['due']=None
+                    self.notes.append('DPI feedback restoration failed: '+str(exc))
 
     def ram_bus_name(self, number):
         for path in (Path('/sys/bus/i2c/devices')/f'i2c-{number}'/'name',
@@ -440,7 +474,7 @@ class Engine:
                 if not self.writable(device):device.status='Native RGB unavailable — permission or device error'
                 self.devices.append(device)
             except OSError: continue
-    def harpoon_dpi_query(self, device, field, storage=1):
+    def harpoon_dpi_query(self, device, field, storage=1, timeout=.8, quiet=False):
         # ckb-next NXP protocol: GET mouse field, onboard profile selector 1.
         # Read only; do not claim onboard stage is the live hardware stage.
         if field not in (2,5,*range(0xd0,0xd6)):raise ValueError('Unknown DPI field')
@@ -473,10 +507,11 @@ class Engine:
                             os.close(reader)
                             continue
                         fds.append(reader)
-                    except OSError as exc:self.notes.append('DPI sibling unavailable: '+str(exc))
+                    except OSError as exc:
+                        if not quiet:self.notes.append('DPI sibling unavailable: '+str(exc))
                 packet=bytes((0,))+header+bytes(60)
                 if os.write(fd,packet)!=len(packet):raise OSError('Incomplete DPI query')
-                deadline=time.monotonic()+.8
+                deadline=time.monotonic()+timeout
                 while time.monotonic()<deadline:
                     ready=select.select(fds,[],[],max(0,deadline-time.monotonic()))[0]
                     if not ready:break
@@ -488,9 +523,9 @@ class Engine:
                         if len(reply)==64 and reply[0] in (0x0e,0x07):
                             observed.add(f'interface {1 if reader==fd else 0}: {reply[:4].hex()}')
                         if len(reply)==64 and reply[:4]==header:
-                            self.notes.append(f'DPI field {field:02x} reply on interface {1 if reader==fd else 0}')
+                            if not quiet:self.notes.append(f'DPI field {field:02x} reply on interface {1 if reader==fd else 0}')
                             return reply
-                self.notes.append('DPI reply headers: '+(', '.join(sorted(observed)) or 'none'))
+                if not quiet:self.notes.append('DPI reply headers: '+(', '.join(sorted(observed)) or 'none'))
                 raise OSError(f'No matching DPI reply for field {field:02x}')
             finally:
                 for reader in fds:os.close(reader)
