@@ -444,7 +444,94 @@ class Dashboard(QWidget):
   interpreter=Path.home()/'.local/share/sakura-game-sync/venv/bin/python'
   if not interpreter.is_file():interpreter=Path(sys.executable)
   hardware_visualiser=QCheckBox('Enable media-reactive hardware lighting');hardware_visualiser.setChecked(bool(view.get('hardware_visualiser',False)));features.addWidget(hardware_visualiser)
-  chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect','Spectrum'));features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect','Spectrum'));features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  studio_button=QPushButton('Open Lighting Studio');features.addWidget(studio_button)
+  def open_lighting_studio():
+   from PySide6.QtWidgets import QGraphicsView,QGraphicsScene,QGraphicsRectItem,QGraphicsEllipseItem,QGraphicsItem,QHBoxLayout,QDoubleSpinBox
+   from PySide6.QtCore import QRectF,QPointF
+   from PySide6.QtGui import QBrush,QPen
+   root=Path.home()/'.config/sakura-lighting';target=root/'lighting-canvas.json'
+   defaults={'keyboard':[.10,.55,.62,.22,0],'mouse':[.79,.54,.10,.22,0],'ram1':[.68,.13,.045,.30,0],'ram2':[.76,.13,.045,.30,0]}
+   try:data=json.loads(target.read_text())
+   except (OSError,ValueError):data={}
+   try:counts=json.loads((root/'path-devices.json').read_text())
+   except (OSError,ValueError):counts={}
+   if not isinstance(data,dict):data={}
+   if not isinstance(counts,dict):counts={}
+   editor=QDialog(dlg);editor.setWindowTitle('Sakura Lighting Studio');editor.resize(1000,720)
+   outer=QVBoxLayout(editor);note=QLabel('Drag devices to match your setup. Drag the pink origin to move the ripple centre. Select a device to resize or rotate it.');note.setWordWrap(True);outer.addWidget(note)
+   scene=QGraphicsScene(0,0,900,600);scene.setBackgroundBrush(QBrush(QColor('#19141f')))
+   canvas=QGraphicsView(scene);canvas.setRenderHint(QPainter.RenderHint.Antialiasing);outer.addWidget(canvas,1)
+   controls=QHBoxLayout();outer.addLayout(controls)
+   selector=QComboBox();controls.addWidget(selector)
+   width=QDoubleSpinBox();height=QDoubleSpinBox();angle=QSpinBox()
+   for spin in (width,height):spin.setRange(.02,1.5);spin.setSingleStep(.025);spin.setDecimals(3)
+   angle.setRange(-180,180)
+   for label,spin in [('Width',width),('Height',height),('Rotation',angle)]:controls.addWidget(QLabel(label));controls.addWidget(spin)
+   devices={};leds={};custom_points={};names={'keyboard':'Keyboard','mouse':'Mouse','ram1':'RAM 1','ram2':'RAM 2'}
+   moveflag=QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+   selectflag=QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
+   items=data.get('devices',{})
+   if not isinstance(items,dict):items={}
+   def rebuild(k):
+    item=devices[k]
+    for dot in leds.get(k,[]):scene.removeItem(dot)
+    leds[k]=[]
+    w=item.rect().width();h=item.rect().height();n=int(counts.get(k,{'keyboard':100,'mouse':1,'ram1':10,'ram2':10}[k]))
+    n=max(1,min(512,n))
+    cols=max(1,math.ceil(n/5)) if k=='keyboard' else 1;rows=math.ceil(n/cols)
+    for i in range(n):
+     u=(i%cols+.5)/cols;v=(i//cols+.5)/rows
+     try:u,v=map(float,custom_points[k].get(str(i),[u,v]))
+     except (TypeError,ValueError):pass
+     radius=max(2,min(9,w/cols*.34,h/rows*.34))
+     dot=QGraphicsEllipseItem(-radius,-radius,radius*2,radius*2,item);dot.setPos(u*w,v*h);dot.setPen(QPen(Qt.PenStyle.NoPen));dot.setBrush(QBrush(QColor('#56334e')));dot.setToolTip(f'{names[k]} LED {i+1}');leds[k].append(dot)
+   for k,default in defaults.items():
+    info=items.get(k,{})
+    if not isinstance(info,dict):info={}
+    try:x,y,w,h,a=map(float,info.get('rect',default))
+    except (TypeError,ValueError):x,y,w,h,a=default
+    custom_points[k]=info.get('points',{}) if isinstance(info.get('points',{}),dict) else {}
+    item=scene.addRect(0,0,w*900,h*600,QPen(QColor('#966489')),QBrush(QColor('#302436')))
+    item.setPos(x*900,y*600);item.setTransformOriginPoint(w*450,h*300);item.setRotation(a);item.setFlags(moveflag|selectflag);item.setToolTip(names[k]);devices[k]=item;selector.addItem(names[k],k);rebuild(k)
+   origin=scene.addEllipse(-8,-8,16,16,QPen(QColor('#ffffff')),QBrush(QColor('#f478d7')));origin.setFlags(moveflag);origin.setZValue(10);origin.setToolTip('Ripple origin')
+   try:ox,oy=map(float,data.get('origin',[.43,.65]))
+   except (TypeError,ValueError):ox,oy=.43,.65
+   origin.setPos(ox*900,oy*600)
+   def select_device():
+    k=selector.currentData();item=devices[k]
+    for spin in (width,height,angle):spin.blockSignals(True)
+    width.setValue(item.rect().width()/900);height.setValue(item.rect().height()/600);angle.setValue(round(item.rotation()))
+    for spin in (width,height,angle):spin.blockSignals(False)
+   def resize_device():
+    k=selector.currentData();item=devices[k];w=width.value()*900;h=height.value()*600
+    item.setRect(0,0,w,h);item.setTransformOriginPoint(w/2,h/2);item.setRotation(angle.value());rebuild(k)
+   def scene_selected():
+    for k,item in devices.items():
+     if item.isSelected():selector.setCurrentIndex(selector.findData(k));break
+   selector.currentIndexChanged.connect(select_device);scene.selectionChanged.connect(scene_selected)
+   for spin in (width,height,angle):spin.valueChanged.connect(resize_device)
+   select_device()
+   preview=QCheckBox('Animated ripple preview');preview.setChecked(True);outer.addWidget(preview)
+   def animate():
+    distances=[math.hypot(d.scenePos().x()-origin.pos().x(),d.scenePos().y()-origin.pos().y()) for dots in leds.values() for d in dots]
+    far=max(distances,default=1);age=time.monotonic()%1.1;front=math.expm1(2*min(age,.85)/.75)/math.expm1(2)
+    for dots in leds.values():
+     for dot in dots:
+      distance=math.hypot(dot.scenePos().x()-origin.pos().x(),dot.scenePos().y()-origin.pos().y())/max(90,far)
+      alpha=max(0.,1-abs(distance-front)/.09) if preview.isChecked() else .25
+      dot.setBrush(QBrush(QColor(round(244*alpha),round(120*alpha),round(215*alpha))))
+   timer=QTimer(editor);timer.timeout.connect(animate);timer.start(33)
+   buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);outer.addWidget(buttons)
+   def save_canvas():
+    result={'origin':[origin.pos().x()/900,origin.pos().y()/600],'devices':{k:{'rect':[i.pos().x()/900,i.pos().y()/600,i.rect().width()/900,i.rect().height()/600,i.rotation()],'points':custom_points[k]} for k,i in devices.items()}}
+    try:
+     root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(result,indent=2));tmp.replace(target)
+    except OSError as exc:QMessageBox.warning(editor,'Cannot save canvas',str(exc));return
+    chroma_effect.setCurrentText('Canvas ripple');editor.accept()
+   buttons.accepted.connect(save_canvas);buttons.rejected.connect(editor.reject)
+   editor.exec();timer.stop()
+  studio_button.clicked.connect(open_lighting_studio)
   path_button=QPushButton('Edit custom lighting path');features.addWidget(path_button)
   def edit_light_path():
    from PySide6.QtWidgets import QListWidget,QHBoxLayout
