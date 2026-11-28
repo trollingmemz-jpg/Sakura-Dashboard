@@ -1,4 +1,6 @@
 import sys
+import json
+import os
 import threading
 import queue
 import shutil
@@ -86,6 +88,10 @@ def main():
             self.dpi_button.setEnabled(False)
             self.dpi_button.clicked.connect(self.read_dpi)
             row.addWidget(self.dpi_button)
+            self.dpi_edit=QPushButton('DPI profiles')
+            self.dpi_edit.setEnabled(False)
+            self.dpi_edit.clicked.connect(self.edit_dpi)
+            row.addWidget(self.dpi_edit)
             self.zone_choice=QComboBox()
             self.zone_choice.addItems(['All zones']+[f'Zone {i}' for i in range(1,11)])
             self.zone_choice.setEnabled(False)
@@ -152,6 +158,7 @@ def main():
             self.scan_button.setEnabled(False)
             self.apply_button.setEnabled(False)
             self.dpi_button.setEnabled(False)
+            self.dpi_edit.setEnabled(False)
             self.export_button.setEnabled(False)
             self.table.clearSelection()
             self.status.setText('Discovering and initialising native lighting drivers…')
@@ -209,6 +216,7 @@ def main():
             elif box.clickedButton()==switch:
                 self.compatibility=True
                 self.dpi_button.setEnabled(False)
+                self.dpi_edit.setEnabled(False)
                 self.keepalive_stop.set()
                 self.maintenance.join()
                 self.engine.close()
@@ -254,6 +262,7 @@ def main():
         def selection(self):
             d=self.selected() if not self.compatibility else None
             self.dpi_button.setEnabled(d is not None and self.engine.harpoon_path(d) is not None)
+            self.dpi_edit.setEnabled(self.dpi_button.isEnabled())
             if self.compatibility:
                 d=self.sdk_selected()
                 enabled=d is not None and d.direct and d.led_count>0
@@ -288,6 +297,58 @@ def main():
             except (OSError,ValueError) as exc:
                 self.engine.notes.append('Harpoon DPI probe failed: '+str(exc))
                 QMessageBox.warning(self,'DPI probe',str(exc))
+
+        def edit_dpi(self):
+            d=self.selected()
+            if self.compatibility or d is None or self.engine.harpoon_path(d) is None:return
+            path=Path(os.environ.get('XDG_CONFIG_HOME',str(Path.home()/'.config')))/'sakura-rgb'/'harpoon-dpi.json'
+            try:
+                profiles=json.loads(path.read_text()) if path.exists() else {}
+                if not isinstance(profiles,dict):raise ValueError('Invalid profile file')
+                action,ok=QInputDialog.getItem(self,'Harpoon DPI profiles','Action',['Edit one stage','Save current DPI profile','Apply saved DPI profile'],0,False)
+                if not ok:return
+                if action=='Edit one stage':
+                    values=self.engine.harpoon_dpi_runtime(d)
+                    stage,ok=QInputDialog.getItem(self,'Edit DPI','Stage',[f'{i}: {x} x {y}' for i,(x,y) in enumerate(values)],0,False)
+                    if not ok:return
+                    i=int(stage.split(':')[0])
+                    x,ok=QInputDialog.getInt(self,'Edit DPI','X DPI',values[i][0],100,6000,100)
+                    if not ok:return
+                    y,ok=QInputDialog.getInt(self,'Edit DPI','Y DPI',x,100,6000,100)
+                    if not ok:return
+                    self.engine.harpoon_dpi_write(d,i,x,y)
+                    self.status.setText(f'Stage {i}: {x} x {y} DPI — readback verified.')
+                elif action=='Save current DPI profile':
+                    name,ok=QInputDialog.getText(self,'Save DPI profile','Profile name')
+                    if not ok or not name.strip():return
+                    name=name.strip()
+                    if name in profiles and QMessageBox.question(self,'Replace profile',f'Replace {name}?')!=QMessageBox.StandardButton.Yes:return
+                    profiles[name]=self.engine.harpoon_dpi_runtime(d)
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    tmp=path.with_suffix('.tmp')
+                    tmp.write_text(json.dumps(profiles,indent=2))
+                    tmp.replace(path)
+                    self.status.setText('DPI profile saved locally.')
+                else:
+                    if not profiles:
+                        QMessageBox.information(self,'DPI profiles','No saved profiles.')
+                        return
+                    name,ok=QInputDialog.getItem(self,'Apply DPI profile','Profile',sorted(profiles),0,False)
+                    if not ok:return
+                    values=profiles[name]
+                    if not isinstance(values,list) or len(values)!=6 or any(not isinstance(v,list) or len(v)!=2 or any(type(n) is not int or not 100<=n<=6000 for n in v) for v in values):raise ValueError('Invalid DPI profile')
+                    if QMessageBox.question(self,'Apply profile',f'Apply all six volatile DPI stages from {name}?')!=QMessageBox.StandardButton.Yes:return
+                    completed=0
+                    try:
+                        for i,(x,y) in enumerate(values):
+                            self.engine.harpoon_dpi_write(d,i,x,y)
+                            completed+=1
+                    except (OSError,ValueError) as exc:
+                        raise OSError(f'{completed}/6 stages verified; remaining stages not attempted: {exc}') from exc
+                    self.status.setText(f'DPI profile {name} applied — six stages verified.')
+            except (OSError,ValueError,TypeError) as exc:
+                self.engine.notes.append('DPI profile operation failed: '+str(exc))
+                QMessageBox.warning(self,'DPI profiles',str(exc))
 
         def zone_key(self,d):
             return (d.kind,d.identifier,d.path)
