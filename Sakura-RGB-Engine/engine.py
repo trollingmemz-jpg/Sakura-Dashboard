@@ -8,6 +8,7 @@ import os
 import stat
 import select
 import time
+import threading
 
 TARGETS = {(0x09DA,0xFAEF): 'A4Tech controller / possible Monoprice MP810',
            (0x258A,0x0027): 'Sino Wealth controller',
@@ -29,12 +30,18 @@ class Engine:
         self.led_root = Path(led_root)
         self.devices = []
         self.notes = []
+        self.sessions = {}
+        self.lock = threading.RLock()
     def initialise(self, attempts=3, delay=.5):
-        """Read-only probe; never issue speculative hardware commands."""
+        """Discover and initialise supported devices; CLI scan remains read-only."""
         for attempt in range(1, attempts+1):
             try:
                 self.scan()
                 ready=[d for d in self.devices if self.writable(d)]
+                for d in ready:
+                    if self.keyboard_path(d) is not None:
+                        self.keyboard_session(d)
+                        d.status='K55 CORE native RGB — 10 zones ready'
                 if ready:
                     return {'status':'ready','attempts':attempt,'devices':ready}
                 if not self.notes and not any(d.kind=='Linux LED' for d in self.devices):
@@ -55,8 +62,8 @@ class Engine:
         try:
             node=Path('/sys/class/hidraw')/p.name/'device'
             fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
-            bus,vendor,product=(int(x,16) for x in fields['HID_ID'].split(':'))
-            if (bus,vendor,product)!=(3,0x1b1c,product):return None
+            bus,vendor,actual_product=(int(x,16) for x in fields['HID_ID'].split(':'))
+            if (bus,vendor,actual_product)!=(3,0x1b1c,product):return None
             iface=next((parent for parent in node.resolve().parents if (parent/'bInterfaceNumber').is_file()),None)
             if iface is None or int((iface/'bInterfaceNumber').read_text().strip(),16)!=1:return None
             if not stat.S_ISCHR(p.stat().st_mode) or not os.access(p,os.W_OK):return None
@@ -69,31 +76,74 @@ class Engine:
     def keyboard_path(self, device):
         return self.hid_output_path(device,0x1bfe)
 
+    def exchange(self, fd, command, payload=b''):
+        packet=(bytes((0,8))+command+payload).ljust(65,b'\0')
+        if len(packet)!=65:raise ValueError('Invalid keyboard report')
+        if os.write(fd,packet)!=65:raise OSError('Incomplete keyboard report')
+        if not select.select([fd],[],[],.6)[0]:raise OSError('Keyboard reply timed out')
+        if len(os.read(fd,64))!=64:raise OSError('Incomplete keyboard reply')
+
+    def keyboard_session(self, device):
+        with self.lock:
+            path=self.keyboard_path(device)
+            if path is None:raise OSError('Keyboard output interface unavailable')
+            key=str(path)
+            if key in self.sessions:
+                session=self.sessions[key]
+                if os.fstat(session['fd']).st_rdev==path.stat().st_rdev:return session
+                self.drop_session(key)
+            fd=os.open(path,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
+            try:
+                if os.fstat(fd).st_rdev!=path.stat().st_rdev or self.keyboard_path(device)!=path:
+                    raise OSError('Keyboard interface changed')
+                self.exchange(fd,bytes((1,3,0,2)))
+                self.exchange(fd,bytes((13,1,34)))
+                time.sleep(.5)
+            except BaseException:
+                os.close(fd)
+                raise
+            session={'fd':fd,'device':device,'zones':None,'last':time.monotonic()}
+            self.sessions[key]=session
+            return session
+
+    def drop_session(self, key):
+        with self.lock:
+            session=self.sessions.pop(key,None)
+            if session:
+                os.close(session['fd'])
+
+    def close(self):
+        with self.lock:
+            for key in list(self.sessions):self.drop_session(key)
+
+    def keyboard_zones(self, device, zones):
+        if not any(d is device for d in self.devices):raise ValueError('Unknown device')
+        if len(zones)!=10 or any(len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb) for rgb in zones):
+            raise ValueError('Expected ten RGB zone colours')
+        with self.lock:
+            session=self.keyboard_session(device)
+            data=bytes((35,0,0,0,18,0))+bytes(3)+bytes(v for rgb in zones for v in rgb)+bytes(5)
+            try:
+                self.exchange(session['fd'],bytes((6,1)),data)
+            except OSError:
+                self.drop_session(str(device.path))
+                raise
+            session['zones']=tuple(tuple(rgb) for rgb in zones)
+            session['last']=time.monotonic()
+
     def keyboard_color(self, device, rgb):
-        # K55 CORE Bragi wire protocol: reference OpenLinkHub k55core.go.
-        # Interface 1 has dedicated 64-byte command/reply endpoints.
-        path=self.keyboard_path(device)
-        if path is None:raise OSError('Keyboard output interface unavailable')
-        fd=os.open(path,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
-        def exchange(command, payload=b''):
-            packet=bytes((0,8))+command+payload
-            packet=packet.ljust(65,b'\0')
-            if len(packet)!=65:raise ValueError('Invalid keyboard report')
-            if os.write(fd,packet)!=65:raise OSError('Incomplete keyboard report')
-            if not select.select([fd],[],[],.6)[0]:raise OSError('Keyboard reply timed out')
-            reply=os.read(fd,64)
-            if len(reply)!=64:raise OSError('Incomplete keyboard reply')
-        try:
-            if os.fstat(fd).st_rdev!=path.stat().st_rdev or self.keyboard_path(device)!=path:
-                raise OSError('Keyboard interface changed')
-            exchange(bytes((1,3,0,2)))
-            exchange(bytes((13,1,34)))
-            time.sleep(.5)
-            # Ten interleaved RGB zones, five trailing reserved bytes.
-            data=bytes((35,0,0,0,18,0))+bytes(3)+bytes(rgb)*10+bytes(5)
-            exchange(bytes((6,1)),data)
-        finally:
-            os.close(fd)
+        self.keyboard_zones(device,[rgb]*10)
+
+    def maintain(self):
+        # Repeat the last successful lighting frame, not a mode reset.
+        with self.lock:
+            for key,session in list(self.sessions.items()):
+                if session['zones'] is None or time.monotonic()-session['last']<.5:continue
+                device=next((d for d in self.devices if d.path==key and d.identifier=='1B1C:1BFE'),None)
+                if device is None:
+                    self.drop_session(key)
+                    continue
+                self.keyboard_zones(device,session['zones'])
 
     def writable(self, device):
         if self.keyboard_path(device) is not None:return True
@@ -218,4 +268,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.5','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.6','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
