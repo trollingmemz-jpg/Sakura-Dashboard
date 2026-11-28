@@ -6,6 +6,7 @@ import json
 import subprocess
 import os
 import stat
+import select
 import time
 
 TARGETS = {(0x09DA,0xFAEF): 'A4Tech controller / possible Monoprice MP810',
@@ -44,9 +45,9 @@ class Engine:
                 time.sleep(delay)
         return {'status':'failed','attempts':attempts,'devices':[]}
 
-    def harpoon_path(self, device):
+    def hid_output_path(self, device, product):
         # Exact wired Harpoon ID, vendor output interface only.
-        if platform.system()!='Linux' or device.identifier!='1B1C:1B3C' or device.interface!=1:
+        if platform.system()!='Linux' or device.identifier!=f'1B1C:{product:04X}' or device.interface!=1:
             return None
         p=Path(device.path)
         if p.parent!=Path('/dev') or not p.name.startswith('hidraw') or not p.name[6:].isdigit():
@@ -55,14 +56,48 @@ class Engine:
             node=Path('/sys/class/hidraw')/p.name/'device'
             fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
             bus,vendor,product=(int(x,16) for x in fields['HID_ID'].split(':'))
-            if (bus,vendor,product)!=(3,0x1b1c,0x1b3c):return None
+            if (bus,vendor,product)!=(3,0x1b1c,product):return None
             iface=next((parent for parent in node.resolve().parents if (parent/'bInterfaceNumber').is_file()),None)
             if iface is None or int((iface/'bInterfaceNumber').read_text().strip(),16)!=1:return None
             if not stat.S_ISCHR(p.stat().st_mode) or not os.access(p,os.W_OK):return None
             return p
         except (OSError,ValueError,KeyError):return None
 
+    def harpoon_path(self, device):
+        return self.hid_output_path(device,0x1b3c)
+
+    def keyboard_path(self, device):
+        return self.hid_output_path(device,0x1bfe)
+
+    def keyboard_color(self, device, rgb):
+        # K55 CORE Bragi wire protocol: reference OpenLinkHub k55core.go.
+        # Interface 1 has dedicated 64-byte command/reply endpoints.
+        path=self.keyboard_path(device)
+        if path is None:raise OSError('Keyboard output interface unavailable')
+        fd=os.open(path,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
+        def exchange(command, payload=b''):
+            packet=bytes((0,8))+command+payload
+            packet=packet.ljust(65,b'\0')
+            if len(packet)!=65:raise ValueError('Invalid keyboard report')
+            if os.write(fd,packet)!=65:raise OSError('Incomplete keyboard report')
+            if not select.select([fd],[],[],.6)[0]:raise OSError('Keyboard reply timed out')
+            reply=os.read(fd,64)
+            if len(reply)!=64:raise OSError('Incomplete keyboard reply')
+        try:
+            if os.fstat(fd).st_rdev!=path.stat().st_rdev or self.keyboard_path(device)!=path:
+                raise OSError('Keyboard interface changed')
+            exchange(bytes((1,3,0,2)))
+            exchange(bytes((13,1,34)))
+            time.sleep(.5)
+            # Ten interleaved RGB zones, five trailing reserved bytes.
+            data=bytes((35,0,0,0,18,0))+bytes(3)+bytes(rgb)*10+bytes(5)
+            exchange(bytes((6,1)),data)
+        finally:
+            os.close(fd)
+
     def writable(self, device):
+        if self.keyboard_path(device) is not None:return True
+
         if self.harpoon_path(device) is not None:return True
         if device.kind!='Linux LED':
             return False
@@ -119,10 +154,11 @@ class Engine:
                         interface=int((parent/'bInterfaceNumber').read_text().strip(),16)
                         break
                 device=Device(name,'USB HID' if int(bus,16)==3 else 'HID',f'{v:04X}:{p:04X}','Protocol unverified — read-only',interface=interface)
-                if (v,p,interface)==(0x1b1c,0x1b3c,1):
+                if v==0x1b1c and p in (0x1b3c,0x1bfe) and interface==1:
                     nodes=list((entry/'hidraw').glob('hidraw*'))
                     if len(nodes)==1:device.path='/dev/'+nodes[0].name
-                    device.status='Harpoon native RGB — experimental' if self.harpoon_path(device) else 'Harpoon RGB — output interface unavailable'
+                    label='Harpoon' if p==0x1b3c else 'K55 CORE'
+                    device.status=label+' native RGB — experimental' if self.hid_output_path(device,p) else label+' RGB — output interface unavailable'
                 self.devices.append(device)
             except (OSError,ValueError,KeyError):
                 continue
@@ -153,6 +189,9 @@ class Engine:
             raise ValueError('No verified writable driver for this device')
         if len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb):
             raise ValueError('Expected RGB bytes')
+        if self.keyboard_path(device) is not None:
+            self.keyboard_color(device,rgb)
+            return
         harpoon=self.harpoon_path(device)
         if harpoon is not None:
             # Lighting-only 64-byte output report, with unnumbered HID report ID prefix.
@@ -179,4 +218,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.4','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.5','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
