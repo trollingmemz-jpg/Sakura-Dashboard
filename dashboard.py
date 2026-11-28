@@ -444,7 +444,67 @@ class Dashboard(QWidget):
   interpreter=Path.home()/'.local/share/sakura-game-sync/venv/bin/python'
   if not interpreter.is_file():interpreter=Path(sys.executable)
   hardware_visualiser=QCheckBox('Enable media-reactive hardware lighting');hardware_visualiser.setChecked(bool(view.get('hardware_visualiser',False)));features.addWidget(hardware_visualiser)
-  chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect','Spectrum'));features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect','Spectrum'));features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  path_button=QPushButton('Edit custom lighting path');features.addWidget(path_button)
+  def edit_light_path():
+   from PySide6.QtWidgets import QListWidget,QHBoxLayout
+   root=Path.home()/'.config/sakura-lighting';target=root/'light-path.json'
+   labels={'keyboard':'Keyboard','mouse':'Mouse','ram1':'RAM 1','ram2':'RAM 2'}
+   try:counts=json.loads((root/'path-devices.json').read_text())
+   except (OSError,ValueError):counts={}
+   try:segments=json.loads(target.read_text())
+   except (OSError,ValueError):segments=[dict(device=k,start=0,end=0,reverse=False) for k in labels]
+   if not isinstance(segments,list):segments=[]
+   segments=[x for x in segments if isinstance(x,dict) and x.get('device') in labels]
+   editor=QDialog(dlg);editor.setWindowTitle('Sakura Lighting Path Editor');editor.resize(550,480)
+   outer=QVBoxLayout(editor)
+   note=QLabel('Build a continuous path across devices. Select a device and LED range, then add it to the path. LED numbers use hardware order. Zero to zero selects the entire device.');note.setWordWrap(True);outer.addWidget(note)
+   if not counts:
+    note2=QLabel('Enable media lighting first to discover actual LED counts. Whole-device paths can still be saved now.');note2.setWordWrap(True);outer.addWidget(note2)
+   listing=QListWidget();outer.addWidget(listing)
+   def redraw(index=-1):
+    listing.clear()
+    for j,item in enumerate(segments):
+     first=item.get('start',0);last=item.get('end',0)
+     detail='All LEDs' if first==last==0 else f'LED {first} to {last}'
+     listing.addItem(f"{j+1}. {labels[item['device']]} — {detail}"+(' (reversed)' if item.get('reverse') else ''))
+    if 0<=index<len(segments):listing.setCurrentRow(index)
+   form=QFormLayout();outer.addLayout(form)
+   device=QComboBox()
+   for k,label in labels.items():device.addItem(label+(' — '+str(counts[k])+' LEDs' if k in counts else ''),k)
+   form.addRow('Device',device)
+   first=QSpinBox();last=QSpinBox()
+   def limits():
+    n=max(0,int(counts.get(device.currentData(),0)))
+    for spin in (first,last):spin.setRange(0,n);spin.setValue(0)
+   device.currentIndexChanged.connect(limits);limits()
+   form.addRow('First LED (0 = all)',first);form.addRow('Last LED (0 = all)',last)
+   reverse=QCheckBox('Reverse this section');form.addRow(reverse)
+   controls=QHBoxLayout();outer.addLayout(controls)
+   def add_section():
+    if (first.value()==0)!=(last.value()==0):
+     QMessageBox.warning(editor,'LED range','Select two LED numbers or set both to zero.');return
+    if len(segments)>=128:return
+    segments.append(dict(device=device.currentData(),start=first.value(),end=last.value(),reverse=reverse.isChecked()));redraw(len(segments)-1)
+   def move(delta):
+    i=listing.currentRow();j=i+delta
+    if 0<=i<len(segments) and 0<=j<len(segments):
+     segments[i],segments[j]=segments[j],segments[i];redraw(j)
+   def remove():
+    i=listing.currentRow()
+    if 0<=i<len(segments):segments.pop(i);redraw(min(i,len(segments)-1))
+   for label,fn in [('Add section',add_section),('Move up',lambda:move(-1)),('Move down',lambda:move(1)),('Remove',remove)]:
+    button=QPushButton(label);button.clicked.connect(fn);controls.addWidget(button)
+   actions=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);outer.addWidget(actions)
+   def save_path():
+    if not segments:
+     QMessageBox.warning(editor,'Empty path','Add at least one section.');return
+    try:
+     root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(segments,indent=2));tmp.replace(target)
+    except OSError as exc:QMessageBox.warning(editor,'Cannot save path',str(exc));return
+    chroma_effect.setCurrentText('Custom path');editor.accept()
+   actions.accepted.connect(save_path);actions.rejected.connect(editor.reject);redraw();editor.exec()
+  path_button.clicked.connect(edit_light_path)
   chroma_rate=QComboBox();chroma_rate.addItems(['30 FPS — compatibility','60 FPS — low latency']);chroma_rate.setCurrentIndex(1 if view.get('chroma_rate',30)==60 else 0);features.addWidget(chroma_rate)
   room_sync=QCheckBox('Sync room lights with Chroma (album colours and audio)');room_sync.setChecked(bool(view.get('room_sync',False)));features.addWidget(room_sync)
   room_device=QLineEdit(str(view.get('room_device','bulb,cupboard')));features.addWidget(QLabel('Lightctl device names (comma-separated)'));features.addWidget(room_device)
