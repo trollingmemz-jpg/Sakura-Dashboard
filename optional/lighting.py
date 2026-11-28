@@ -399,11 +399,13 @@ def main():
                 else:
                     trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
                     strength=max(0.,min(1.,bass/max(.45,gain_peak)))
+                ripples=[wave for wave in ripples if now-wave[0]<duration+.1]
+                if effect_name in ('Centre ripple','Custom path','Canvas ripple') and ripples:
+                    trigger=False
                 if trigger:
                     beat_at=now
                     ripples.append((now,strength))
                     ripples=ripples[-12:]
-                ripples=[wave for wave in ripples if now-wave[0]<duration+.1]
                 bass_avg+=.04*(bass-bass_avg)
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
