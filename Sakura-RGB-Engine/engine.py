@@ -47,6 +47,8 @@ class Engine:
         self.devices = []
         self.notes = []
         self.sessions = {}
+        self.keyboard_frames = {}
+        self.keyboard_refresh = {}
         self.ram_devices = {}
         self.lock = threading.RLock()
     def initialise(self, attempts=3, delay=.5):
@@ -132,6 +134,8 @@ class Engine:
 
     def close(self):
         with self.lock:
+            self.keyboard_frames.clear()
+            self.keyboard_refresh.clear()
             for key in list(self.sessions):self.drop_session(key)
 
     def keyboard_zones(self, device, zones):
@@ -139,6 +143,8 @@ class Engine:
         if len(zones)!=10 or any(len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb) for rgb in zones):
             raise ValueError('Expected ten RGB zone colours')
         with self.lock:
+            key=str(device.path)
+            self.keyboard_frames[key]=tuple(tuple(rgb) for rgb in zones)
             session=self.keyboard_session(device)
             data=bytes((35,0,0,0,18,0))+bytes(3)+bytes(v for rgb in zones for v in rgb)+bytes(5)
             try:
@@ -148,20 +154,20 @@ class Engine:
                 raise
             session['zones']=tuple(tuple(rgb) for rgb in zones)
             session['last']=time.monotonic()
+            self.keyboard_refresh[key]=session['last']
 
     def keyboard_color(self, device, rgb):
         self.keyboard_zones(device,[rgb]*10)
 
     def maintain(self):
-        # Repeat the last successful lighting frame, not a mode reset.
+        # Desired frame survives a failed transport session.
         with self.lock:
-            for key,session in list(self.sessions.items()):
-                if session['zones'] is None or time.monotonic()-session['last']<.5:continue
+            for key,zones in list(self.keyboard_frames.items()):
+                if time.monotonic()-self.keyboard_refresh.get(key,0)<.15:continue
                 device=next((d for d in self.devices if d.path==key and d.identifier=='1B1C:1BFE'),None)
                 if device is None:
-                    self.drop_session(key)
-                    continue
-                self.keyboard_zones(device,session['zones'])
+                    raise OSError('Keyboard disconnected; rescan hardware')
+                self.keyboard_zones(device,zones)
 
     def ram_bus_name(self, number):
         for path in (Path('/sys/bus/i2c/devices')/f'i2c-{number}'/'name',
@@ -368,4 +374,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.7.1','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.7.3','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
