@@ -4,7 +4,8 @@ from pathlib import Path
 import platform
 import json
 import subprocess
-import re
+import os
+import time
 
 TARGETS = {(0x09DA,0xFAEF): 'A4Tech controller / possible Monoprice MP810',
            (0x258A,0x0027): 'Sino Wealth controller',
@@ -26,6 +27,48 @@ class Engine:
         self.led_root = Path(led_root)
         self.devices = []
         self.notes = []
+    def initialise(self, attempts=3, delay=.5):
+        """Read-only probe; never issue speculative hardware commands."""
+        for attempt in range(1, attempts+1):
+            try:
+                self.scan()
+                ready=[d for d in self.devices if self.writable(d)]
+                if ready:
+                    return {'status':'ready','attempts':attempt,'devices':ready}
+                if not self.notes and not any(d.kind=='Linux LED' for d in self.devices):
+                    return {'status':'unsupported','attempts':attempt,'devices':[]}
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.notes.append('Initialisation failed: '+type(exc).__name__)
+            if attempt<attempts:
+                time.sleep(delay)
+        return {'status':'failed','attempts':attempts,'devices':[]}
+
+    def writable(self, device):
+        if device.kind!='Linux LED':
+            return False
+        p=Path(device.path)
+        try:
+            return (p.parent==self.led_root and p.name==device.identifier
+                    and sorted((p/'multi_index').read_text().split())==['blue','green','red']
+                    and 1<=int((p/'max_brightness').read_text())<=65535
+                    and all(os.access(p/name,os.W_OK) for name in ('multi_intensity','brightness')))
+        except (OSError, ValueError):
+            return False
+
+    def set_color_retry(self, device, rgb, attempts=3, delay=.5):
+        if not self.writable(device):
+            raise ValueError('No verified writable driver for this device')
+        if len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb):
+            raise ValueError('Expected RGB bytes')
+        for attempt in range(attempts):
+            try:
+                self.set_color(device,rgb)
+                return
+            except OSError:
+                if attempt+1==attempts:
+                    raise
+                time.sleep(delay)
+
     def scan(self):
         self.devices, self.notes = [], []
         if platform.system() == 'Linux':
@@ -76,7 +119,9 @@ class Engine:
                 channels=(entry/'multi_index').read_text().split()
                 if sorted(channels)!=['blue','green','red']: continue
                 if not (entry/'multi_intensity').is_file(): continue
-                self.devices.append(Device(entry.name,'Linux LED',entry.name,'Native RGB control available',' '.join(channels),path=str(entry)))
+                device=Device(entry.name,'Linux LED',entry.name,'Native RGB control available',' '.join(channels),path=str(entry))
+                if not self.writable(device):device.status='Native RGB unavailable — permission or device error'
+                self.devices.append(device)
             except OSError: continue
     def set_color(self, device, rgb):
         if not any(d is device for d in self.devices) or device.kind!='Linux LED':
@@ -96,4 +141,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.2','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.3','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
