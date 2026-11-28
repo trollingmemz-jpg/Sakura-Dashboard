@@ -1,0 +1,45 @@
+name: Windows RGB Engine Beta
+on:
+  push:
+    branches: [windows-engine-beta]
+    paths:
+      - 'Sakura-RGB-Engine/**'
+      - '.github/workflows/windows-engine-beta.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Sakura-RGB-Engine
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install PySide6 hidapi openrgb-python pyinstaller
+      - name: Check source and discovery
+        run: |
+          python -m compileall -q app.py engine.py compatibility.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python app.py --scan
+      - name: Package portable executable
+        run: |
+          $options = @('--noconfirm','--clean','--onefile','--windowed','--name','Sakura-RGB-Engine-Beta','--collect-all','hid','--collect-submodules','openrgb')
+          if (Test-Path assets) { $options += @('--add-data','assets;assets') }
+          python -m PyInstaller @options app.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path dist/Sakura-RGB-Engine-Beta.exe)) { throw 'Executable missing' }
+      - name: Upload portable Windows beta
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sakura-RGB-Engine-Windows-Beta-x64
+          path: Sakura-RGB-Engine/dist/Sakura-RGB-Engine-Beta.exe
+          if-no-files-found: error
+          retention-days: 30
