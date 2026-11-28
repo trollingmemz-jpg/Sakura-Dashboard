@@ -145,7 +145,10 @@ class Engine:
             key=str(path)
             if key in self.sessions:
                 session=self.sessions[key]
-                if os.fstat(session['fd']).st_rdev==path.stat().st_rdev:return session
+                # A matching device number alone cannot prove a live software-mode session.
+                try:
+                    if os.fstat(session['fd']).st_rdev==path.stat().st_rdev and time.monotonic()-session['last']<2:return session
+                except OSError:pass
                 self.drop_session(key)
             fd=os.open(path,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
             try:
@@ -196,7 +199,11 @@ class Engine:
             self.keyboard_refresh[key]=session['last']
 
     def keyboard_color(self, device, rgb):
-        self.keyboard_zones(device,[rgb]*10)
+        with self.lock:
+            # Explicit user change reacquires software mode even if firmware
+            # silently reverted to onboard lighting.
+            self.drop_session(str(device.path))
+            self.keyboard_zones(device,[rgb]*10)
 
     @staticmethod
     def suspend_offset():
