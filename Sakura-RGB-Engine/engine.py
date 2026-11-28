@@ -5,6 +5,7 @@ import platform
 import json
 import subprocess
 import os
+import stat
 import time
 
 TARGETS = {(0x09DA,0xFAEF): 'A4Tech controller / possible Monoprice MP810',
@@ -43,7 +44,26 @@ class Engine:
                 time.sleep(delay)
         return {'status':'failed','attempts':attempts,'devices':[]}
 
+    def harpoon_path(self, device):
+        # Exact wired Harpoon ID, vendor output interface only.
+        if platform.system()!='Linux' or device.identifier!='1B1C:1B3C' or device.interface!=1:
+            return None
+        p=Path(device.path)
+        if p.parent!=Path('/dev') or not p.name.startswith('hidraw') or not p.name[6:].isdigit():
+            return None
+        try:
+            node=Path('/sys/class/hidraw')/p.name/'device'
+            fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
+            bus,vendor,product=(int(x,16) for x in fields['HID_ID'].split(':'))
+            if (bus,vendor,product)!=(3,0x1b1c,0x1b3c):return None
+            iface=next((parent for parent in node.resolve().parents if (parent/'bInterfaceNumber').is_file()),None)
+            if iface is None or int((iface/'bInterfaceNumber').read_text().strip(),16)!=1:return None
+            if not stat.S_ISCHR(p.stat().st_mode) or not os.access(p,os.W_OK):return None
+            return p
+        except (OSError,ValueError,KeyError):return None
+
     def writable(self, device):
+        if self.harpoon_path(device) is not None:return True
         if device.kind!='Linux LED':
             return False
         p=Path(device.path)
@@ -98,7 +118,12 @@ class Engine:
                     if (parent/'bInterfaceNumber').is_file():
                         interface=int((parent/'bInterfaceNumber').read_text().strip(),16)
                         break
-                self.devices.append(Device(name,'USB HID' if int(bus,16)==3 else 'HID',f'{v:04X}:{p:04X}','Protocol unverified — read-only',interface=interface))
+                device=Device(name,'USB HID' if int(bus,16)==3 else 'HID',f'{v:04X}:{p:04X}','Protocol unverified — read-only',interface=interface)
+                if (v,p,interface)==(0x1b1c,0x1b3c,1):
+                    nodes=list((entry/'hidraw').glob('hidraw*'))
+                    if len(nodes)==1:device.path='/dev/'+nodes[0].name
+                    device.status='Harpoon native RGB — experimental' if self.harpoon_path(device) else 'Harpoon RGB — output interface unavailable'
+                self.devices.append(device)
             except (OSError,ValueError,KeyError):
                 continue
     def scan_memory(self):
@@ -124,10 +149,23 @@ class Engine:
                 self.devices.append(device)
             except OSError: continue
     def set_color(self, device, rgb):
-        if not any(d is device for d in self.devices) or device.kind!='Linux LED':
+        if not any(d is device for d in self.devices) or not self.writable(device):
             raise ValueError('No verified writable driver for this device')
         if len(rgb)!=3 or any(type(v) is not int or not 0<=v<=255 for v in rgb):
             raise ValueError('Expected RGB bytes')
+        harpoon=self.harpoon_path(device)
+        if harpoon is not None:
+            # Lighting-only 64-byte output report, with unnumbered HID report ID prefix.
+            # Protocol reference: https://holland.sh/post/crafting-drivers-libusb/
+            report=bytes((0,7,0x22,1,1,3,*rgb))+bytes(56)
+            fd=os.open(harpoon,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+            try:
+                if os.fstat(fd).st_rdev!=harpoon.stat().st_rdev or self.harpoon_path(device)!=harpoon:
+                    raise OSError('Mouse interface changed')
+                if os.write(fd,report)!=len(report):raise OSError('Incomplete HID output report')
+            finally:os.close(fd)
+            return
+        if device.kind!='Linux LED':raise ValueError('No verified writable driver')
         p=Path(device.path)
         if p.parent != self.led_root or p.name!=device.identifier: raise ValueError('Invalid LED path')
         channels=(p/'multi_index').read_text().split()
@@ -141,4 +179,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.3','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.4','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
