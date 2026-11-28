@@ -514,10 +514,14 @@ class Dashboard(QWidget):
    selector.currentIndexChanged.connect(select_device);scene.selectionChanged.connect(scene_selected)
    for spin in (width,height,angle):spin.valueChanged.connect(resize_device)
    select_device()
+   studio_speed=QSlider(Qt.Orientation.Horizontal);studio_speed.setRange(25,200);studio_speed.setValue(ripple_speed.value())
+   studio_speed_label=QLabel(f'Ripple travel time: {studio_speed.value()/100:.2f} s (left = faster)')
+   studio_speed.valueChanged.connect(lambda v:studio_speed_label.setText(f'Ripple travel time: {v/100:.2f} s (left = faster)'))
+   outer.addWidget(studio_speed_label);outer.addWidget(studio_speed)
    preview=QCheckBox('Animated ripple preview');preview.setChecked(True);outer.addWidget(preview)
    def animate():
     distances=[math.hypot(d.scenePos().x()-origin.pos().x(),d.scenePos().y()-origin.pos().y()) for dots in leds.values() for d in dots]
-    far=max(distances,default=1);duration=ripple_speed.value()/100;age=time.monotonic()%(duration+.35);front=min(age,duration+.1)/duration
+    far=max(distances,default=1);duration=studio_speed.value()/100;age=time.monotonic()%(duration+.35);front=min(age,duration+.1)/duration
     for dots in leds.values():
      for dot in dots:
       distance=math.hypot(dot.scenePos().x()-origin.pos().x(),dot.scenePos().y()-origin.pos().y())/max(90,far)
@@ -530,7 +534,7 @@ class Dashboard(QWidget):
     try:
      root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(result,indent=2));tmp.replace(target)
     except OSError as exc:QMessageBox.warning(editor,'Cannot save canvas',str(exc));return
-    chroma_effect.setCurrentText('Canvas ripple');editor.accept()
+    ripple_speed.setValue(studio_speed.value());chroma_effect.setCurrentText('Canvas ripple');editor.accept()
    buttons.accepted.connect(save_canvas);buttons.rejected.connect(editor.reject)
    editor.exec();timer.stop()
   studio_button.clicked.connect(open_lighting_studio)
