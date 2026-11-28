@@ -12,6 +12,7 @@ from engine import Engine
 from compatibility import CompatibilityBackend
 import beta_update
 import keyboard_probe
+import mouse_lab
 
 def main():
     if '--scan' in sys.argv:
@@ -139,6 +140,9 @@ def main():
                 self.smart_button=QPushButton('Smart Scan — protocol matching')
                 layout.addWidget(self.smart_button)
                 self.smart_button.clicked.connect(self.smart_scan)
+                self.mouse_lab_button=QPushButton('Experimental mouse lab')
+                layout.addWidget(self.mouse_lab_button)
+                self.mouse_lab_button.clicked.connect(self.open_mouse_lab)
                 self.update_button=QPushButton('Check for beta updates')
                 layout.addWidget(self.update_button)
                 self.update_button.clicked.connect(lambda:self.check_beta(True))
@@ -146,6 +150,69 @@ def main():
                 self.update_timer.timeout.connect(self.poll_beta)
                 self.update_timer.start(250)
                 QTimer.singleShot(1500,lambda:self.check_beta(False))
+
+        def open_mouse_lab(self):
+            if self.busy or self.compatibility or not self.probe_button.isEnabled() or not self.smart_button.isEnabled():
+                QMessageBox.information(self,'Mouse lab','Finish other scans and use native discovery mode first.')
+                return
+            dialog=QDialog(self)
+            dialog.setWindowTitle('Sakura — Experimental M1-131 mouse lab')
+            panel=QVBoxLayout(dialog)
+            info=QLabel('Read-only feature report comparison for PixArt 093A:2533 revision 1.00. Close other RGB software first. Capture baseline, press DPI + or - once, then capture comparison. No lighting writes or MSI access.')
+            info.setWordWrap(True)
+            panel.addWidget(info)
+            baseline=QPushButton('1. Capture baseline')
+            after=QPushButton('2. Capture after DPI / colour change')
+            export=QPushButton('3. Export comparison')
+            close=QPushButton('Close')
+            status=QLabel('Ready')
+            status.setWordWrap(True)
+            for widget in (baseline,after,export,status,close):panel.addWidget(widget)
+            after.setEnabled(False)
+            export.setEnabled(False)
+            results=queue.Queue()
+            state={'before':None,'comparison':None,'busy':False}
+            timer=QTimer(dialog)
+            def capture(which):
+                if state['busy']:return
+                state['busy']=True
+                baseline.setEnabled(False)
+                after.setEnabled(False)
+                export.setEnabled(False)
+                status.setText('Reading advertised feature reports…')
+                def work():
+                    try:results.put((which,mouse_lab.snapshot(),None))
+                    except Exception as exc:results.put((which,None,str(exc)))
+                threading.Thread(target=work,daemon=True).start()
+            def poll():
+                try:which,data,error=results.get_nowait()
+                except queue.Empty:return
+                state['busy']=False
+                baseline.setEnabled(True)
+                if error:status.setText('Read failed: '+error)
+                elif which=='before':
+                    state['before']=data
+                    state['comparison']=None
+                    status.setText(f"Baseline: {len(data['reports'])} successful feature reads. Press DPI + or - once, then capture comparison.")
+                else:
+                    state['comparison']=mouse_lab.compare(state['before'],data)
+                    status.setText(f"Comparison: {len(data['reports'])} successful feature reads. Export the report for analysis.")
+                after.setEnabled(state['before'] is not None)
+                export.setEnabled(state['comparison'] is not None)
+            def save():
+                path,_=QFileDialog.getSaveFileName(dialog,'Save mouse lab comparison','Sakura-Mouse-Lab.json','JSON report (*.json)')
+                if path:
+                    try:Path(path).write_text(json.dumps(state['comparison'],indent=2),encoding='utf-8')
+                    except OSError as exc:QMessageBox.warning(dialog,'Mouse lab',str(exc))
+            baseline.clicked.connect(lambda:capture('before'))
+            after.clicked.connect(lambda:capture('after'))
+            export.clicked.connect(save)
+            close.clicked.connect(dialog.reject)
+            timer.timeout.connect(poll)
+            timer.start(200)
+            dialog.resize(560,320)
+            dialog.exec()
+            timer.stop()
 
         def smart_scan(self):
             if self.busy or self.compatibility:
