@@ -60,13 +60,16 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
             combined=0.
             for started,strength in waves:
                 age=now-started
-                if age<0 or age>=1.0:continue
-                width=.035+.015*strength
+                if age<0 or age>=1.15:continue
+                width=max(.055+.02*strength, .8/max(1,count-1)) if count>1 else .12
                 # Symmetric wavefronts accelerate exponentially from the centre.
-                front=.5*math.expm1(2.5*age/.95)/math.expm1(2.5)
+                front=.5*math.expm1(2.0*age/1.05)/math.expm1(2.0)
                 pulse=max(0.,1-abs(x-front)/width)
                 pulse=pulse*pulse*(3-2*pulse)
-                amount=pulse*strength*max(0.,1-age*.12)
+                attack=min(1.,age/.075)
+                attack=attack*attack*(3-2*attack)
+                release=min(1.,max(0.,(1.15-age)/.10))
+                amount=pulse*strength*attack*release
                 combined=max(combined,amount)
             result.append(tuple(round(c*brightness/100*combined) for c in base))
         return result
@@ -270,13 +273,13 @@ def main():
                 try: client.disconnect()
                 except Exception: pass
             client=None;devices={};last.clear()
-        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
+        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic();deadline=now+(1/rate if headless else 1/30 if transitions else .12)
             if not state['active'] or not released():
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or last:disconnect()
-                blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.
+                blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
                 continue
             p=state['profile'];errors=[]
             if previous_frame:fps=.85*fps+.15/max(.001,now-previous_frame) if fps else 1/max(.001,now-previous_frame)
@@ -311,9 +314,12 @@ def main():
                     low=sorted(bars[:8],reverse=True)
                     low_energy=sum(low[:3])/3
                     reference=max(.25,gain_peak) if meta['adaptive'] else 1.
-                    strength=min(1.,low_energy/reference)
-                    onset=low_energy>max(.035,bass_avg+.025)
-                    trigger=(strength>=.09 and onset and now-beat_at>=.12) or (strength>=.15 and now-beat_at>=.32)
+                    raw=min(1.,low_energy/reference)
+                    ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.065)))
+                    ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
+                    strength=ripple_level
+                    onset=strength>max(.09,ripple_floor+.045)
+                    trigger=(onset and now-beat_at>=.23) or (strength>=.15 and now-beat_at>=.40)
                 else:
                     trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
                     strength=max(0.,min(1.,bass/max(.45,gain_peak)))
@@ -321,12 +327,12 @@ def main():
                     beat_at=now
                     ripples.append((now,strength))
                     ripples=ripples[-8:]
-                ripples=[wave for wave in ripples if now-wave[0]<1.0]
+                ripples=[wave for wave in ripples if now-wave[0]<1.15]
                 bass_avg+=.04*(bass-bass_avg)
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
             if chroma is None:
-                ripples.clear();beat_at=-100.;bass_avg=0.
+                ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
             challenge_enabled=bool(chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices)
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
