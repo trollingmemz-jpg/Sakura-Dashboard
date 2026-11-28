@@ -161,7 +161,67 @@
       "status": "signature_confirmed_transport_unverified",
       "transport": "HID feature candidate",
       "source": "https://github.com/AzaOne/rtt3168ctl",
-      "windows_active": false
+      "windows_active": false,
+      "rgb_candidates": {
+        "source": "https://github.com/AzaOne/rtt3168ctl/blob/main/SPEC.md",
+        "controller": "RTT3168CG2 (candidate; exact controller not verified)",
+        "transport": "vendor USB control transfer",
+        "bank": 1,
+        "register": 10,
+        "mask": 240,
+        "preserve_mask": 15,
+        "execution_allowed": false,
+        "approval_status": "locked_unverified",
+        "blockers": [
+          "Windows control transfer failed with LIBUSB_ERROR_NOT_FOUND (-5)",
+          "Controller and full session sequence not verified on target",
+          "Session closure may commit to persistent memory"
+        ],
+        "modes": [
+          {
+            "name": "Static",
+            "value": 0,
+            "execution_allowed": false,
+            "verified_on_target": false
+          },
+          {
+            "name": "Breathing",
+            "value": 32,
+            "execution_allowed": false,
+            "verified_on_target": false
+          },
+          {
+            "name": "Breathing + segment cycle",
+            "value": 64,
+            "execution_allowed": false,
+            "verified_on_target": false
+          },
+          {
+            "name": "6-colour cycle",
+            "value": 96,
+            "execution_allowed": false,
+            "verified_on_target": false
+          },
+          {
+            "name": "12-colour cycle",
+            "value": 128,
+            "execution_allowed": false,
+            "verified_on_target": false
+          },
+          {
+            "name": "768-colour cycle",
+            "value": 160,
+            "execution_allowed": false,
+            "verified_on_target": false
+          },
+          {
+            "name": "Lighting off",
+            "value": 224,
+            "execution_allowed": false,
+            "verified_on_target": false
+          }
+        ]
+      }
     }
   ]
 }
