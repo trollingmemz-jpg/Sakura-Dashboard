@@ -136,6 +136,9 @@ def main():
                 self.probe_timer=QTimer(self)
                 self.probe_timer.timeout.connect(self.poll_keyboard_probe)
                 self.probe_timer.start(250)
+                self.smart_button=QPushButton('Smart Scan — protocol matching')
+                layout.addWidget(self.smart_button)
+                self.smart_button.clicked.connect(self.smart_scan)
                 self.update_button=QPushButton('Check for beta updates')
                 layout.addWidget(self.update_button)
                 self.update_button.clicked.connect(lambda:self.check_beta(True))
@@ -143,6 +146,50 @@ def main():
                 self.update_timer.timeout.connect(self.poll_beta)
                 self.update_timer.start(250)
                 QTimer.singleShot(1500,lambda:self.check_beta(False))
+
+        def smart_scan(self):
+            if self.busy or self.compatibility:
+                QMessageBox.information(self,'Smart Scan','Finish scanning and use native discovery mode first.')
+                return
+            if not self.probe_button.isEnabled():return
+            self.smart_button.setEnabled(False)
+            self.smart_results=queue.Queue()
+            self.smart_timer=QTimer(self)
+            self.smart_timer.timeout.connect(self.poll_smart_scan)
+            self.smart_timer.start(250)
+            self.status.setText('Matching hardware signatures — read-only…')
+            def work():
+                try:
+                    report=keyboard_probe.collect()
+                    matches=[]
+                    signatures={
+                        ('30FA:2350','INSTANT',256,1,0xff01,1,8):'CyberPowerPC keyboard',
+                        ('093A:2533','PixArt',256,1,0xff00,1,325):'CyberPowerPC mouse'
+                    }
+                    for row in report.get('collections',[]):
+                        identifier=str(row.get('identifier','')).upper()
+                        if identifier.startswith('1462:'):continue
+                        key=(identifier,row.get('manufacturer_string'),row.get('release_number'),
+                             row.get('interface_number'),row.get('usage_page'),row.get('usage'),
+                             row.get('capabilities',{}).get('FeatureReportByteLength'))
+                        if key in signatures:matches.append(signatures[key])
+                    self.smart_results.put((sorted(set(matches)),None))
+                except Exception as exc:self.smart_results.put(([],str(exc)))
+            threading.Thread(target=work,daemon=True).start()
+
+        def poll_smart_scan(self):
+            try:matches,error=self.smart_results.get_nowait()
+            except queue.Empty:return
+            self.smart_timer.stop()
+            self.smart_button.setEnabled(True)
+            if error:
+                self.status.setText('Smart Scan failed.')
+                QMessageBox.warning(self,'Smart Scan',error)
+                return
+            message='Matched hardware signatures: '+(', '.join(matches) if matches else 'none')
+            message+='\n\nNo validated lighting commands are registered yet. No commands were sent. MSI is excluded from active probing.'
+            self.status.setText('Smart Scan complete — read-only protocol matching.')
+            QMessageBox.information(self,'Smart Scan',message)
 
         def start_keyboard_probe(self):
             if self.busy or self.compatibility:
