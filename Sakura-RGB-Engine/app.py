@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from engine import Engine
+from compatibility import CompatibilityBackend
 
 def main():
     if '--scan' in sys.argv:
@@ -26,6 +27,7 @@ def main():
             self.results=queue.Queue()
             self.busy=False
             self.compatibility=False
+            self.sdk=CompatibilityBackend()
             self.keepalive_stop=threading.Event()
             self.keepalive_errors=queue.Queue()
             self.zones={}
@@ -33,7 +35,7 @@ def main():
             self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
             self.maintenance.start()
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.7.4')
+            self.setWindowTitle('Sakura RGB Engine 0.8.0')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -76,6 +78,9 @@ def main():
             self.apply_button.setEnabled(False)
             self.export_button.setEnabled(False)
             row.addWidget(self.scan_button)
+            self.compat_button=QPushButton('Compatibility mode')
+            self.compat_button.clicked.connect(lambda:self.offer_fallback('manual'))
+            row.addWidget(self.compat_button)
             row.addWidget(self.apply_button)
             self.zone_choice=QComboBox()
             self.zone_choice.addItems(['All zones']+[f'Zone {i}' for i in range(1,11)])
@@ -120,6 +125,8 @@ def main():
                 self.worker.join()
             self.maintenance.join()
             self.engine.close()
+            try:self.sdk.close()
+            except Exception:pass
             event.accept()
 
         def update_brand(self,index):
@@ -132,8 +139,12 @@ def main():
                 self.logo.clear()
                 self.setWindowIcon(QIcon())
         def refresh(self):
-            if self.busy or self.compatibility:return
+            if self.compatibility:
+                self.sdk_connect()
+                return
+            if self.busy:return
             self.busy=True
+            self.compat_button.setEnabled(False)
             self.scan_button.setEnabled(False)
             self.apply_button.setEnabled(False)
             self.export_button.setEnabled(False)
@@ -162,6 +173,7 @@ def main():
                     self.table.setItem(i,j,QTableWidgetItem(str(value)))
             self.busy=False
             self.scan_button.setEnabled(True)
+            self.compat_button.setEnabled(True)
             self.export_button.setEnabled(True)
             self.selection()
             ram_count=sum(d.kind=='RAM RGB' for d in self.engine.devices)
@@ -178,36 +190,54 @@ def main():
                 self.offer_fallback(result['status'])
 
         def offer_fallback(self, reason):
+            if self.busy or self.compatibility:return
             box=QMessageBox(self)
             box.setWindowTitle('Hardware compatibility')
-            box.setText('No verified native lighting driver is available.' if reason=='unsupported' else 'Native lighting initialisation or colour control failed.')
-            box.setInformativeText('Would you like to open OpenRGB compatibility mode? Native control will stop in this window.')
-            switch=box.addButton('Switch to OpenRGB',QMessageBox.ButtonRole.AcceptRole)
+            box.setText('Use OpenRGB compatibility mode?' if reason=='manual' else 'Native lighting unavailable or failed.')
+            box.setInformativeText('Native control will stop before connecting to a local OpenRGB SDK server. Start the server only after native control has stopped. Close other RGB controllers first.')
+            switch=box.addButton('Switch to OpenRGB SDK',QMessageBox.ButtonRole.AcceptRole)
             retry=box.addButton('Retry native engine',QMessageBox.ButtonRole.ActionRole)
             box.addButton('Not now',QMessageBox.ButtonRole.RejectRole)
             box.exec()
             if box.clickedButton()==retry:
                 QTimer.singleShot(0,self.refresh)
             elif box.clickedButton()==switch:
-                executable=shutil.which('openrgb') or shutil.which('OpenRGB.exe')
-                if not executable:
-                    QMessageBox.information(self,'OpenRGB unavailable','OpenRGB is not installed or is not on the application search path. Native control has not been switched.')
-                    return
                 self.compatibility=True
+                self.keepalive_stop.set()
+                self.maintenance.join()
                 self.engine.close()
-                try:
-                    subprocess.Popen([executable],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                except OSError as exc:
-                    self.compatibility=False
-                    QMessageBox.warning(self,'OpenRGB could not start',str(exc))
-                    return
-                self.compatibility=True
+                self.table.clearSelection()
                 self.scan_button.setEnabled(False)
+                self.compat_button.setEnabled(False)
                 self.apply_button.setEnabled(False)
                 self.zone_choice.setEnabled(False)
                 self.zone_test.setEnabled(False)
-                self.status.setText('OpenRGB launched. Native writes disabled in this window. Close OpenRGB before restarting native control.')
+                self.table.setRowCount(0)
+                self.status.setText('Native stopped. Connecting to local OpenRGB SDK…')
+                self.sdk_connect()
 
+        def sdk_connect(self):
+            try:
+                devices=self.sdk.connect()
+                self.zones={}
+            except Exception as exc:
+                self.status.setText('Native control stopped. SDK connection failed: '+str(exc))
+                QMessageBox.information(self,'OpenRGB SDK','Start OpenRGB and enable its local SDK server on port 6742, then use Reconnect SDK. To return to native mode, close OpenRGB and restart Sakura.')
+            else:
+                self.table.setRowCount(0)
+                for i,d in enumerate(devices):
+                    self.table.insertRow(i)
+                    for j,value in enumerate((d.name,'OpenRGB SDK',d.identifier,f'{d.led_count} LEDs — direct' if d.direct else 'Direct mode unavailable')):
+                        self.table.setItem(i,j,QTableWidgetItem(str(value)))
+                self.status.setText(f'Compatibility mode: {len(devices)} devices. Native writes stopped.')
+            self.scan_button.setText('Reconnect SDK')
+            self.scan_button.setEnabled(True)
+            self.selection()
+
+        def sdk_selected(self):
+            row=self.table.currentRow()
+            if not self.table.selectedItems() or not 0<=row<len(self.sdk.devices):return None
+            return self.sdk.devices[row]
 
         def selected(self):
             row=self.table.currentRow()
@@ -216,6 +246,16 @@ def main():
             return self.engine.devices[row]
 
         def selection(self):
+            if self.compatibility:
+                d=self.sdk_selected()
+                enabled=d is not None and d.direct and d.led_count>0
+                self.apply_button.setEnabled(enabled)
+                self.zone_choice.clear()
+                self.zone_choice.addItems(['All LEDs']+[f'LED {i}' for i in range(1,(d.led_count if enabled else 0)+1)])
+                self.zone_choice.setEnabled(enabled)
+                self.zone_test.setText('Test LEDs')
+                self.zone_test.setEnabled(enabled)
+                return
             d=self.selected()
             enabled=not self.compatibility and d is not None and self.engine.writable(d)
             self.apply_button.setEnabled(enabled)
@@ -239,6 +279,17 @@ def main():
             self.zones[self.zone_key(d)]=list(zones)
 
         def test_zones(self):
+            if self.compatibility:
+                d=self.sdk_selected()
+                if d is None or not d.direct:return
+                palette=[(255,0,0),(0,255,0),(0,0,255),(255,255,0),(255,0,255),(0,255,255)]
+                colors=[palette[i%len(palette)] for i in range(d.led_count)]
+                try:
+                    self.sdk.set_colors(d,colors)
+                    self.zones[('SDK',d.identifier)]=colors
+                    self.status.setText('SDK LED test applied.')
+                except Exception as exc:QMessageBox.warning(self,'SDK lighting',str(exc))
+                return
             d=self.selected()
             if self.compatibility or d is None or not self.engine.writable(d) or (d.kind!='RAM RGB' and self.engine.keyboard_path(d) is None):return
             zones=[(255,0,0),(0,255,0),(0,0,255),(255,255,0),(255,0,255),(0,255,255),(255,80,0),(80,0,255),(255,255,255),(0,0,0)]
@@ -248,6 +299,23 @@ def main():
             except (OSError,ValueError) as exc:QMessageBox.warning(self,'Zone test',str(exc))
 
         def choose(self):
+            if self.compatibility:
+                d=self.sdk_selected()
+                if d is None or not d.direct:return
+                color=QColorDialog.getColor(self.color,self,'Choose lighting colour')
+                if not color.isValid():return
+                rgb=(color.red(),color.green(),color.blue())
+                colors=list(self.zones.get(('SDK',d.identifier),[(0,0,0)]*d.led_count))
+                if len(colors)!=d.led_count:colors=[(0,0,0)]*d.led_count
+                index=self.zone_choice.currentIndex()
+                if index>0:colors[index-1]=rgb
+                else:colors=[rgb]*d.led_count
+                try:
+                    self.sdk.set_colors(d,colors)
+                    self.zones[('SDK',d.identifier)]=colors
+                    self.status.setText('SDK colour applied.')
+                except Exception as exc:QMessageBox.warning(self,'SDK lighting',str(exc))
+                return
             d=self.selected()
             if self.compatibility or d is None or not self.engine.writable(d):return
             color=QColorDialog.getColor(self.color,self,'Choose lighting colour')
