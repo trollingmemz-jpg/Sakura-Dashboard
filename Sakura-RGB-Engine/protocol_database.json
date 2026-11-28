@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "excluded_vendors": [
+    "1462"
+  ],
+  "protocols": [
+    {
+      "id": "corsair-harpoon",
+      "name": "Corsair Harpoon RGB",
+      "vid_pid": "1B1C:1B3C",
+      "interface": 1,
+      "platform": "Linux",
+      "status": "physically_tested",
+      "transport": "hidraw",
+      "handler": "write_mouse",
+      "command": {
+        "type": "output",
+        "length": 65,
+        "prefix": [
+          0,
+          7,
+          34,
+          1,
+          1,
+          3
+        ],
+        "rgb_offset": 6,
+        "padding": 56
+      },
+      "windows_active": false
+    },
+    {
+      "id": "corsair-k55-core",
+      "name": "Corsair K55 CORE RGB",
+      "vid_pid": "1B1C:1BFE",
+      "interface": 1,
+      "platform": "Linux",
+      "status": "physically_tested",
+      "transport": "hidraw",
+      "handler": "keyboard_zones",
+      "command": {
+        "type": "output",
+        "length": 65,
+        "header": [
+          0,
+          8
+        ],
+        "initialise": [
+          [
+            1,
+            3,
+            0,
+            2
+          ],
+          [
+            13,
+            1,
+            34
+          ]
+        ],
+        "frame_command": [
+          6,
+          1
+        ],
+        "frame_prefix": [
+          35,
+          0,
+          0,
+          0,
+          18,
+          0,
+          0,
+          0,
+          0
+        ],
+        "zones": 10
+      },
+      "windows_active": false
+    },
+    {
+      "id": "logitech-g413",
+      "name": "Logitech G413 Carbon",
+      "vid_pid": "046D:C33A",
+      "interface": 1,
+      "platform": "Linux",
+      "status": "physically_tested",
+      "transport": "hidraw",
+      "handler": "g413_brightness",
+      "command": {
+        "type": "output",
+        "length": 20,
+        "template": [
+          17,
+          255,
+          12,
+          60,
+          0,
+          "enabled",
+          "brightness",
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          100,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "source": "https://github.com/MatMoul/g810-led",
+      "windows_active": false
+    },
+    {
+      "id": "corsair-vengeance-rgb-pro",
+      "name": "Corsair Vengeance RGB PRO",
+      "platform": "Linux",
+      "status": "physically_tested",
+      "transport": "SMBus",
+      "handler": "ram_zones",
+      "command": {
+        "register": 49,
+        "led_count": 10,
+        "frame": "count + RGB bytes + CRC8 polynomial 0x07",
+        "length": 32
+      },
+      "source": "https://github.com/CalcProgrammer1/OpenRGB",
+      "windows_active": false
+    },
+    {
+      "id": "instant-cyberpower",
+      "name": "CyberPowerPC keyboard",
+      "vid_pid": "30FA:2350",
+      "manufacturer": "INSTANT",
+      "revision": 256,
+      "interface": 1,
+      "usage_page": 65281,
+      "usage": 1,
+      "feature_length": 8,
+      "platform": "Windows",
+      "status": "signature_confirmed_command_unknown",
+      "transport": "HID feature candidate",
+      "source": "https://github.com/CharlesMod/adventurer-k812-ist83025b",
+      "windows_active": false
+    },
+    {
+      "id": "pixart-cyberpower",
+      "name": "CyberPowerPC mouse",
+      "vid_pid": "093A:2533",
+      "manufacturer": "PixArt",
+      "revision": 256,
+      "interface": 1,
+      "usage_page": 65280,
+      "usage": 1,
+      "feature_length": 325,
+      "platform": "Windows",
+      "status": "signature_confirmed_transport_unverified",
+      "transport": "HID feature candidate",
+      "source": "https://github.com/AzaOne/rtt3168ctl",
+      "windows_active": false
+    }
+  ]
+}
