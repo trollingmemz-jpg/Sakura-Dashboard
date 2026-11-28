@@ -82,6 +82,10 @@ def main():
             self.compat_button.clicked.connect(lambda:self.offer_fallback('manual'))
             row.addWidget(self.compat_button)
             row.addWidget(self.apply_button)
+            self.dpi_button=QPushButton('Read mouse DPI')
+            self.dpi_button.setEnabled(False)
+            self.dpi_button.clicked.connect(self.read_dpi)
+            row.addWidget(self.dpi_button)
             self.zone_choice=QComboBox()
             self.zone_choice.addItems(['All zones']+[f'Zone {i}' for i in range(1,11)])
             self.zone_choice.setEnabled(False)
@@ -147,6 +151,7 @@ def main():
             self.compat_button.setEnabled(False)
             self.scan_button.setEnabled(False)
             self.apply_button.setEnabled(False)
+            self.dpi_button.setEnabled(False)
             self.export_button.setEnabled(False)
             self.table.clearSelection()
             self.status.setText('Discovering and initialising native lighting drivers…')
@@ -203,6 +208,7 @@ def main():
                 QTimer.singleShot(0,self.refresh)
             elif box.clickedButton()==switch:
                 self.compatibility=True
+                self.dpi_button.setEnabled(False)
                 self.keepalive_stop.set()
                 self.maintenance.join()
                 self.engine.close()
@@ -246,6 +252,8 @@ def main():
             return self.engine.devices[row]
 
         def selection(self):
+            d=self.selected() if not self.compatibility else None
+            self.dpi_button.setEnabled(d is not None and self.engine.harpoon_path(d) is not None)
             if self.compatibility:
                 d=self.sdk_selected()
                 enabled=d is not None and d.direct and d.led_count>0
@@ -268,6 +276,18 @@ def main():
             self.zone_choice.setEnabled(multi)
             self.zone_test.setEnabled(multi)
             self.zone_test.setText('Test 10 LEDs' if ram else 'Test 10 zones')
+
+        def read_dpi(self):
+            d=self.selected()
+            if self.compatibility or d is None or self.engine.harpoon_path(d) is None:return
+            try:
+                current,stages=self.engine.harpoon_dpi_read(d)
+                lines=[f'Onboard selected stage: {current}']
+                lines.extend(f"Stage {v['stage']}: {v['x']} x {v['y']} DPI" + ('' if v['enabled'] else ' (disabled)') for v in stages)
+                QMessageBox.information(self,'Harpoon DPI — onboard settings','\n'.join(lines))
+            except (OSError,ValueError) as exc:
+                self.engine.notes.append('Harpoon DPI probe failed: '+str(exc))
+                QMessageBox.warning(self,'DPI probe',str(exc))
 
         def zone_key(self,d):
             return (d.kind,d.identifier,d.path)
