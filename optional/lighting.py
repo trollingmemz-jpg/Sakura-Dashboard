@@ -66,7 +66,7 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
                 front=.5*math.expm1(2.5*age/.95)/math.expm1(2.5)
                 pulse=max(0.,1-abs(x-front)/width)
                 pulse=pulse*pulse*(3-2*pulse)
-                amount=pulse*(.75+.25*strength)*max(0.,1-age*.12)
+                amount=pulse*strength*max(0.,1-age*.12)
                 combined=max(combined,amount)
             result.append(tuple(round(c*brightness/100*combined) for c in base))
         return result
