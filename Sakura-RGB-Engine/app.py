@@ -1,4 +1,5 @@
 import sys
+import platform
 import time
 import json
 import os
@@ -41,7 +42,7 @@ def main():
             self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
             self.maintenance.start()
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.8.2')
+            self.setWindowTitle('Sakura RGB Engine 0.8.2 — Windows discovery beta' if platform.system()=='Windows' else 'Sakura RGB Engine 0.8.2')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -201,7 +202,7 @@ def main():
             self.scan_button.setEnabled(True)
             self.compat_button.setEnabled(True)
             self.export_button.setEnabled(True)
-            self.settings_button.setEnabled(not self.compatibility)
+            self.settings_button.setEnabled(not self.compatibility and any(self.engine.writable(d) for d in self.engine.devices))
             self.selection()
             ram_count=sum(d.kind=='RAM RGB' for d in self.engine.devices)
             ram_ready=sum(d.kind=='RAM RGB' and self.engine.writable(d) for d in self.engine.devices)
@@ -213,7 +214,9 @@ def main():
             if any(note.startswith('RAM bus ') for note in self.engine.notes):
                 message+=' Full bus diagnostics are available in the support report.'
             self.status.setText(message)
-            if result['status']!='ready':
+            if platform.system()=='Windows' and result['status']!='ready':
+                self.status.setText(message+' Windows discovery beta: native lighting is not supported for these devices yet. Save a support report. OpenRGB compatibility is optional.')
+            elif result['status']!='ready':
                 self.offer_fallback(result['status'])
 
         def offer_fallback(self, reason):
