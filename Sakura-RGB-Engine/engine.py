@@ -440,14 +440,15 @@ class Engine:
                 if not self.writable(device):device.status='Native RGB unavailable — permission or device error'
                 self.devices.append(device)
             except OSError: continue
-    def harpoon_dpi_query(self, device, field):
+    def harpoon_dpi_query(self, device, field, storage=1):
         # ckb-next NXP protocol: GET mouse field, onboard profile selector 1.
         # Read only; do not claim onboard stage is the live hardware stage.
         if field not in (2,5,*range(0xd0,0xd6)):raise ValueError('Unknown DPI field')
         with self.lock:
             p=self.harpoon_path(device)
             if p is None:raise OSError('Harpoon interface unavailable')
-            header=bytes((0x0e,0x13,field,1))
+            if storage not in (0,1):raise ValueError('Invalid DPI storage selector')
+            header=bytes((0x0e,0x13,field,storage))
             fds=[]
             observed=set()
             try:
@@ -506,6 +507,36 @@ class Engine:
                     'rgb':list(reply[9:12])})
             self.notes.append('Harpoon onboard DPI read: '+json.dumps({'stage':current,'stages':stages}))
             return current,stages
+
+    def harpoon_dpi_write(self,device,stage,x,y):
+        """Volatile DPI profile update, using ckb-next NXP DPI field layout."""
+        if type(stage) is not int or not 0<=stage<6 or any(type(v) is not int or not 100<=v<=6000 for v in (x,y)):
+            raise ValueError('Stage 0–5, DPI 100–6000 required')
+        with self.lock:
+            if not any(d is device for d in self.devices):raise ValueError('Unknown device')
+            p=self.harpoon_path(device)
+            if p is None:raise OSError('Harpoon interface unavailable')
+            # Read existing volatile settings before writing; preserve stage colour.
+            old=self.harpoon_dpi_query(device,0xd0+stage,0)
+            payload=bytes((7,0x13,0xd0+stage,0,int(x!=y)))+x.to_bytes(2,'little')+y.to_bytes(2,'little')+old[9:12]
+            fd=os.open(p,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+            try:
+                if os.fstat(fd).st_rdev!=p.stat().st_rdev or self.harpoon_path(device)!=p:raise OSError('Mouse interface changed')
+                packet=(bytes((0,))+payload).ljust(65,bytes((0,)))
+                if os.write(fd,packet)!=65:raise OSError('Incomplete DPI write')
+            finally:os.close(fd)
+            time.sleep(.1)
+            reply=self.harpoon_dpi_query(device,0xd0+stage,0)
+            if (int.from_bytes(reply[5:7],'little'),int.from_bytes(reply[7:9],'little'))!=(x,y):
+                raise OSError('DPI readback differs from requested settings')
+            self.notes.append(f'Harpoon volatile stage {stage}: {x} x {y} DPI verified by readback')
+            key=self.mouse_identity(device)
+            if key in self.mouse_frames:self.write_mouse(device,self.mouse_frames[key])
+
+    def harpoon_dpi_runtime(self,device):
+        with self.lock:
+            return [(int.from_bytes(r[5:7],'little'),int.from_bytes(r[7:9],'little'))
+                    for r in (self.harpoon_dpi_query(device,0xd0+i,0) for i in range(6))]
 
     def write_mouse(self, device, rgb):
         harpoon=self.harpoon_path(device)
