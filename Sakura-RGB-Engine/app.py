@@ -162,13 +162,16 @@ def main():
                 try:
                     report=keyboard_probe.collect()
                     matches=[]
-                    signatures={
-                        ('30FA:2350','INSTANT',256,1,0xff01,1,8):'CyberPowerPC keyboard',
-                        ('093A:2533','PixArt',256,1,0xff00,1,325):'CyberPowerPC mouse'
-                    }
+                    database=json.loads((Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))/'protocol_database.json').read_text(encoding='utf-8'))
+                    excluded={'1462'} | set(database.get('excluded_vendors',[]))
+                    signatures={}
+                    for entry in database['protocols']:
+                        if entry.get('platform')!='Windows':continue
+                        key=tuple(entry.get(k) for k in ('vid_pid','manufacturer','revision','interface','usage_page','usage','feature_length'))
+                        if None not in key:signatures[key]=entry['name']
                     for row in report.get('collections',[]):
                         identifier=str(row.get('identifier','')).upper()
-                        if identifier.startswith('1462:'):continue
+                        if identifier.split(':')[0] in excluded:continue
                         key=(identifier,row.get('manufacturer_string'),row.get('release_number'),
                              row.get('interface_number'),row.get('usage_page'),row.get('usage'),
                              row.get('capabilities',{}).get('FeatureReportByteLength'))
