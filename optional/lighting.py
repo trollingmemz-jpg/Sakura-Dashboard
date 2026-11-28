@@ -62,8 +62,8 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
                 age=now-started
                 if age<0 or age>=.85:continue
                 width=max(.055+.02*strength, .8/max(1,count-1)) if count>1 else .12
-                # Symmetric wavefronts accelerate exponentially from the centre.
-                front=.5*math.expm1(2.0*age/.75)/math.expm1(2.0)
+                # Symmetric wavefronts travel at constant speed from the centre.
+                front=.5*age/.75
                 pulse=max(0.,1-abs(x-front)/width)
                 pulse=pulse*pulse*(3-2*pulse)
                 attack=min(1.,age/.075)
@@ -141,7 +141,7 @@ def path_ripple_frame(base,count,brightness,positions,waves,now):
     for started,strength in waves:
         age=now-started
         if not 0<=age<.85:continue
-        front=math.expm1(2*age/.75)/math.expm1(2)
+        front=age/.75
         attack=min(1.,age/.075);attack=attack*attack*(3-2*attack)
         release=min(1.,max(0.,(.85-age)/.10))
         width=.07+.025*strength
