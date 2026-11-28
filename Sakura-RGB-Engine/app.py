@@ -26,8 +26,14 @@ def main():
             self.results=queue.Queue()
             self.busy=False
             self.compatibility=False
+            self.keepalive_stop=threading.Event()
+            self.keepalive_errors=queue.Queue()
+            self.zones={}
+            self.worker=None
+            self.maintenance=threading.Thread(target=self.keepalive,daemon=True)
+            self.maintenance.start()
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.3')
+            self.setWindowTitle('Sakura RGB Engine 0.6')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -71,6 +77,14 @@ def main():
             self.export_button.setEnabled(False)
             row.addWidget(self.scan_button)
             row.addWidget(self.apply_button)
+            self.zone_choice=QComboBox()
+            self.zone_choice.addItems(['All zones']+[f'Zone {i}' for i in range(1,11)])
+            self.zone_choice.setEnabled(False)
+            row.addWidget(self.zone_choice)
+            self.zone_test=QPushButton('Test 10 zones')
+            self.zone_test.setEnabled(False)
+            self.zone_test.clicked.connect(self.test_zones)
+            row.addWidget(self.zone_test)
             row.addStretch()
             row.addWidget(self.export_button)
             layout.addLayout(row)
@@ -86,6 +100,27 @@ def main():
             self.timer.timeout.connect(self.poll)
             self.timer.start(100)
             self.refresh()
+
+        def keepalive(self):
+            failures=0
+            while not self.keepalive_stop.wait(.25):
+                if self.busy or self.compatibility:continue
+                try:
+                    self.engine.maintain()
+                    failures=0
+                except (OSError,ValueError) as exc:
+                    failures+=1
+                    if failures>=3:
+                        self.keepalive_errors.put(str(exc))
+                        return
+
+        def closeEvent(self,event):
+            self.keepalive_stop.set()
+            if self.worker and self.worker.is_alive():
+                self.worker.join()
+            self.maintenance.join()
+            self.engine.close()
+            event.accept()
 
         def update_brand(self,index):
             filename=('sakura.png','sakura-alt.png','sakura-transparent.png')[index]
@@ -103,13 +138,21 @@ def main():
             self.apply_button.setEnabled(False)
             self.export_button.setEnabled(False)
             self.table.clearSelection()
-            self.status.setText('Scanning hardware without sending device commands…')
+            self.status.setText('Discovering and initialising native lighting drivers…')
+            self.zone_choice.setEnabled(False)
+            self.zone_test.setEnabled(False)
             def work():
                 try:self.results.put(self.engine.initialise())
                 except Exception as e:self.results.put({'status':'failed','attempts':0,'error':type(e).__name__})
-            threading.Thread(target=work,daemon=True).start()
+            self.worker=threading.Thread(target=work,daemon=True)
+            self.worker.start()
 
         def poll(self):
+            try:error=self.keepalive_errors.get_nowait()
+            except queue.Empty:error=None
+            if error and not self.compatibility:
+                self.status.setText('Keyboard maintenance failed: '+error)
+                self.offer_fallback('failed')
             try:result=self.results.get_nowait()
             except queue.Empty:return
             self.table.setRowCount(0)
@@ -141,14 +184,19 @@ def main():
                 if not executable:
                     QMessageBox.information(self,'OpenRGB unavailable','OpenRGB is not installed or is not on the application search path. Native control has not been switched.')
                     return
+                self.compatibility=True
+                self.engine.close()
                 try:
                     subprocess.Popen([executable],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 except OSError as exc:
+                    self.compatibility=False
                     QMessageBox.warning(self,'OpenRGB could not start',str(exc))
                     return
                 self.compatibility=True
                 self.scan_button.setEnabled(False)
                 self.apply_button.setEnabled(False)
+                self.zone_choice.setEnabled(False)
+                self.zone_test.setEnabled(False)
                 self.status.setText('OpenRGB launched. Native writes disabled in this window. Close OpenRGB before restarting native control.')
 
 
@@ -160,7 +208,21 @@ def main():
 
         def selection(self):
             d=self.selected()
-            self.apply_button.setEnabled(not self.compatibility and d is not None and self.engine.writable(d))
+            enabled=not self.compatibility and d is not None and self.engine.writable(d)
+            self.apply_button.setEnabled(enabled)
+            keyboard=enabled and self.engine.keyboard_path(d) is not None
+            self.zone_choice.setEnabled(keyboard)
+            self.zone_test.setEnabled(keyboard)
+
+        def test_zones(self):
+            d=self.selected()
+            if self.compatibility or d is None or self.engine.keyboard_path(d) is None:return
+            zones=[(255,0,0),(0,255,0),(0,0,255),(255,255,0),(255,0,255),(0,255,255),(255,80,0),(80,0,255),(255,255,255),(0,0,0)]
+            try:
+                self.engine.keyboard_zones(d,zones)
+                self.zones[d.path]=zones
+                self.status.setText('Ten-zone test: red, green, blue, yellow, magenta, cyan, orange, violet, white, off. Check physical order.')
+            except (OSError,ValueError) as exc:QMessageBox.warning(self,'Zone test',str(exc))
 
         def choose(self):
             d=self.selected()
@@ -168,7 +230,15 @@ def main():
             color=QColorDialog.getColor(self.color,self,'Choose lighting colour')
             if not color.isValid():return
             try:
-                self.engine.set_color_retry(d,(color.red(),color.green(),color.blue()))
+                rgb=(color.red(),color.green(),color.blue())
+                if self.engine.keyboard_path(d) is not None:
+                    zones=list(self.zones.get(d.path,[(0,0,0)]*10))
+                    index=self.zone_choice.currentIndex()
+                    if index:zones[index-1]=rgb
+                    else:zones=[rgb]*10
+                    self.engine.keyboard_zones(d,zones)
+                    self.zones[d.path]=zones
+                else:self.engine.set_color_retry(d,rgb)
                 self.color=color
                 self.status.setText('Colour applied.')
             except OSError as e:
