@@ -163,9 +163,18 @@ class Engine:
                     continue
                 self.keyboard_zones(device,session['zones'])
 
+    def ram_bus_name(self, number):
+        for path in (Path('/sys/bus/i2c/devices')/f'i2c-{number}'/'name',
+                     Path('/sys/class/i2c-dev')/f'i2c-{number}'/'name',
+                     Path('/sys/class/i2c-dev')/f'i2c-{number}'/'device'/'name',
+                     Path('/sys/class/i2c-adapter')/f'i2c-{number}'/'name'):
+            try:return path.read_text().strip()
+            except OSError:continue
+        raise OSError('Adapter name unavailable')
+
     def ram_bus_allowed(self, number):
         try:
-            name=(Path('/sys/class/i2c-adapter')/f'i2c-{number}'/'name').read_text().strip()
+            name=self.ram_bus_name(number)
             return name.startswith('SMBus PIIX4 adapter port ') and os.access(f'/dev/i2c-{number}',os.R_OK|os.W_OK)
         except OSError:return False
 
@@ -187,21 +196,32 @@ class Engine:
         except ImportError:
             self.notes.append('RAM test requires smbus2')
             return
-        for adapter in sorted(Path('/sys/class/i2c-adapter').glob('i2c-*')):
-            number=int(adapter.name.split('-')[1])
-            if not self.ram_bus_allowed(number):continue
+        for adapter in sorted(Path('/dev').glob('i2c-*')):
+            if not adapter.name[4:].isdigit():continue
+            number=int(adapter.name[4:])
+            try:name=self.ram_bus_name(number)
+            except OSError:
+                self.notes.append(f'RAM bus {number}: adapter name unavailable')
+                continue
+            if not self.ram_bus_allowed(number):
+                if name.startswith('SMBus PIIX4'):self.notes.append(f'RAM bus {number}: rejected ({name}, check permissions)')
+                continue
+            self.notes.append(f'RAM bus {number}: probing {name}')
             try:
                 with SMBus(number) as bus:
                     for address in (*range(0x58,0x60),*range(0x18,0x20)):
                         try:
                             protocol=self.ram_identity(bus,address)
-                            if protocol is None:continue
+                            if protocol is None:
+                                self.notes.append(f'RAM bus {number} address {address:02X}: signature or identity mismatch')
+                                continue
                             ident=f'{number}:{address:02X}'
                             device=Device('Corsair Vengeance RGB Pro DDR4','RAM RGB',ident,
                                 f'Native RGB — 10 LEDs, protocol {protocol}' if protocol>=4 else f'Unsupported direct protocol {protocol}')
                             self.devices.append(device)
                             if protocol>=4:self.ram_devices[ident]=(number,address,device)
-                        except OSError:continue
+                        except OSError as exc:
+                            self.notes.append(f'RAM bus {number} address {address:02X}: {exc}')
                         finally:time.sleep(.01)
             except OSError as exc:self.notes.append(f'RAM bus {number}: {exc}')
 
@@ -348,4 +368,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.7','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.7.1','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
