@@ -448,19 +448,51 @@ class Engine:
             p=self.harpoon_path(device)
             if p is None:raise OSError('Harpoon interface unavailable')
             header=bytes((0x0e,0x13,field,1))
-            fd=os.open(p,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
+            fds=[]
+            observed=set()
             try:
+                fd=os.open(p,os.O_RDWR|os.O_NONBLOCK|os.O_NOFOLLOW)
+                fds.append(fd)
                 if os.fstat(fd).st_rdev!=p.stat().st_rdev or self.harpoon_path(device)!=p:raise OSError('Mouse interface changed')
-                packet=b'\x00'+header+bytes(60)
+                node=(Path('/sys/class/hidraw')/p.name/'device').resolve()
+                usb=next(parent for parent in node.parents if (parent/'idVendor').is_file() and (parent/'idProduct').is_file())
+                # Interface zero declares vendor report ID 0x0e. Only open
+                # a sibling belonging to the exact same physical USB device.
+                for entry in Path('/sys/class/hidraw').glob('hidraw*'):
+                    sibling=(entry/'device').resolve()
+                    if usb not in sibling.parents:continue
+                    iface=next((parent for parent in sibling.parents if (parent/'bInterfaceNumber').is_file()),None)
+                    if iface is None or (iface/'bInterfaceNumber').read_text().strip()!='00':continue
+                    fields=dict(line.split('=',1) for line in (sibling/'uevent').read_text().splitlines() if '=' in line)
+                    if fields.get('HID_ID','').upper()!='0003:00001B1C:00001B3C':continue
+                    q=Path('/dev')/entry.name
+                    try:
+                        reader=os.open(q,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+                        if not stat.S_ISCHR(os.fstat(reader).st_mode) or os.fstat(reader).st_rdev!=q.stat().st_rdev:
+                            os.close(reader)
+                            continue
+                        fds.append(reader)
+                    except OSError as exc:self.notes.append('DPI sibling unavailable: '+str(exc))
+                packet=bytes((0,))+header+bytes(60)
                 if os.write(fd,packet)!=len(packet):raise OSError('Incomplete DPI query')
-                deadline=time.monotonic()+.4
+                deadline=time.monotonic()+.8
                 while time.monotonic()<deadline:
-                    if not select.select([fd],[],[],max(0,deadline-time.monotonic()))[0]:break
-                    reply=os.read(fd,65)
-                    if len(reply)==65 and reply[0]==0:reply=reply[1:]
-                    if len(reply)>=12 and reply[:4]==header:return reply
+                    ready=select.select(fds,[],[],max(0,deadline-time.monotonic()))[0]
+                    if not ready:break
+                    for reader in ready:
+                        try:reply=os.read(reader,65)
+                        except BlockingIOError:continue
+                        if len(reply)==65 and reply[0]==0:reply=reply[1:]
+                        # Never log ordinary mouse movement or button data.
+                        if len(reply)==64 and reply[0] in (0x0e,0x07):
+                            observed.add(f'interface {1 if reader==fd else 0}: {reply[:4].hex()}')
+                        if len(reply)==64 and reply[:4]==header:
+                            self.notes.append(f'DPI field {field:02x} reply on interface {1 if reader==fd else 0}')
+                            return reply
+                self.notes.append('DPI reply headers: '+(', '.join(sorted(observed)) or 'none'))
                 raise OSError(f'No matching DPI reply for field {field:02x}')
-            finally:os.close(fd)
+            finally:
+                for reader in fds:os.close(reader)
 
     def harpoon_dpi_read(self,device):
         with self.lock:
