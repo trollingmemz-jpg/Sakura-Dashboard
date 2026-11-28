@@ -166,10 +166,11 @@ def main():
             after=QPushButton('2. Capture after DPI / colour change')
             export=QPushButton('3. Export comparison')
             transport=QPushButton('RTT3168 USB transport test (read-only)')
+            strict=QPushButton('Strict RGB-only scan')
             close=QPushButton('Close')
             status=QLabel('Ready')
             status.setWordWrap(True)
-            for widget in (baseline,after,transport,export,status,close):panel.addWidget(widget)
+            for widget in (baseline,after,transport,strict,export,status,close):panel.addWidget(widget)
             after.setEnabled(False)
             export.setEnabled(False)
             results=queue.Queue()
@@ -181,6 +182,7 @@ def main():
                 baseline.setEnabled(False)
                 after.setEnabled(False)
                 transport.setEnabled(False)
+                strict.setEnabled(False)
                 export.setEnabled(False)
                 status.setText('Testing USB transport…' if which=='transport' else 'Reading advertised feature reports…')
                 def work():
@@ -193,6 +195,7 @@ def main():
                 state['busy']=False
                 baseline.setEnabled(True)
                 transport.setEnabled(True)
+                strict.setEnabled(True)
                 if error:status.setText('Read failed: '+error)
                 elif which=='transport':
                     state['comparison']=data
@@ -211,6 +214,7 @@ def main():
                 if path:
                     try:Path(path).write_text(json.dumps(state['comparison'],indent=2),encoding='utf-8')
                     except OSError as exc:QMessageBox.warning(dialog,'Mouse lab',str(exc))
+            strict.clicked.connect(self.strict_rgb_scan)
             transport.clicked.connect(lambda:capture('transport'))
             baseline.clicked.connect(lambda:capture('before'))
             after.clicked.connect(lambda:capture('after'))
@@ -221,6 +225,97 @@ def main():
             dialog.resize(560,320)
             dialog.exec()
             timer.stop()
+
+        def strict_rgb_scan(self):
+            # No approved RGB-only sequence exists for this exact mouse yet.
+            # Do not use generic protocols, USB probes, or user-supplied packets here.
+            # An empty allowlist is a hard stop, not a reason to fall back.
+            from datetime import datetime, timezone
+            import tempfile
+            if self.busy or self.compatibility or not self.probe_button.isEnabled() or not self.smart_button.isEnabled():
+                QMessageBox.warning(self,'Strict RGB scan','Other operations are active. No commands sent.')
+                return
+            dialog=QDialog(self)
+            dialog.setWindowTitle('Strict RGB scan — M1-131')
+            panel=QVBoxLayout(dialog)
+            notice=QLabel('Windows only | 093A:2533 rev 0100 | minimum 500 ms between commands | zero error tolerance | no input control, MSI access or persistent writes. No approved commands are currently available.')
+            notice.setWordWrap(True)
+            panel.addWidget(notice)
+            table=QTableWidget(0,3)
+            table.setHorizontalHeaderLabels(['Attempt','Test / issue','Result'])
+            table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.Stretch)
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            panel.addWidget(table)
+            status=QLabel('Ready — no commands will be sent without a reviewed allowlist.')
+            status.setWordWrap(True)
+            panel.addWidget(status)
+            start=QPushButton('Start strict scan')
+            stop=QPushButton('Stop / close')
+            export=QPushButton('Export JSON')
+            export.setEnabled(False)
+            for widget in (start,stop,export):panel.addWidget(widget)
+            report={'schema':1,'device':'093A:2533','revision':256,'minimum_interval_ms':500,
+                    'approved_candidates':0,'commands_sent':0,'attempts':[],'issues':[],
+                    'status':'ready','verified_profiles':[]}
+            log_path=None
+            def persist():
+                nonlocal log_path
+                if log_path is None:
+                    folder=Path(os.environ.get('LOCALAPPDATA') or str(Path.home()))/'Sakura-RGB'/'strict-scan'
+                    folder.mkdir(parents=True,exist_ok=True)
+                    fd,name=tempfile.mkstemp(prefix='scan-',suffix='.json',dir=folder)
+                    os.close(fd)
+                    log_path=Path(name)
+                tmp=log_path.with_suffix('.tmp')
+                with tmp.open('w',encoding='utf-8') as f:
+                    json.dump(report,f,indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp,log_path)
+            def record(test,result,issue=None):
+                row={'attempt':len(report['attempts'])+1,'timestamp':datetime.now(timezone.utc).isoformat(),
+                     'test':test,'result':result,'command':None,'response':None,'issue':issue}
+                report['attempts'].append(row)
+                if issue:report['issues'].append(issue)
+                i=table.rowCount()
+                table.insertRow(i)
+                for col,value in enumerate((str(row['attempt']),test+(' — '+issue if issue else ''),result)):
+                    table.setItem(i,col,QTableWidgetItem(value))
+                if issue:report['status']='halted'
+                persist()
+            def run():
+                start.setEnabled(False)
+                try:
+                    persist()
+                    record('Create durable JSON log','PASS')
+                    if platform.system()!='Windows':
+                        record('Platform check','HALTED','Windows only')
+                    else:
+                        record('Platform check','PASS')
+                        record('Reviewed RGB-only command allowlist','HALTED','No verified RGB-only non-persistent command sequence for this exact mouse. No hardware commands sent.')
+                    status.setText('HALTED — '+report['issues'][-1]+' Log: '+str(log_path))
+                except Exception as exc:
+                    report['status']='halted'
+                    issue='Logging / preflight failure: '+str(exc)
+                    report['issues'].append(issue)
+                    report['attempts'].append({'attempt':len(report['attempts'])+1,'timestamp':datetime.now(timezone.utc).isoformat(),'test':'Preflight / logging','result':'HALTED','command':None,'response':None,'issue':issue})
+                    i=table.rowCount()
+                    table.insertRow(i)
+                    for col,value in enumerate((str(len(report['attempts'])),issue,'HALTED')):
+                        table.setItem(i,col,QTableWidgetItem(value))
+                    status.setText('HALTED — '+issue+' — no commands sent.')
+                    QMessageBox.critical(dialog,'Strict scan halted',issue)
+                export.setEnabled(True)
+            def save():
+                path,_=QFileDialog.getSaveFileName(dialog,'Export strict scan','Sakura-Strict-RGB-Scan.json','JSON report (*.json)')
+                if path:
+                    try:Path(path).write_text(json.dumps(report,indent=2),encoding='utf-8')
+                    except OSError as exc:QMessageBox.critical(dialog,'Export failed',str(exc))
+            start.clicked.connect(run)
+            stop.clicked.connect(dialog.reject)
+            export.clicked.connect(save)
+            dialog.resize(760,440)
+            dialog.exec()
 
         def smart_scan(self):
             if self.busy or self.compatibility:
