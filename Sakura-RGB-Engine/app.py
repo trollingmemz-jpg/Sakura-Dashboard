@@ -13,6 +13,7 @@ from compatibility import CompatibilityBackend
 import beta_update
 import keyboard_probe
 import mouse_lab
+import rtt_probe
 
 def main():
     if '--scan' in sys.argv:
@@ -164,10 +165,11 @@ def main():
             baseline=QPushButton('1. Capture baseline')
             after=QPushButton('2. Capture after DPI / colour change')
             export=QPushButton('3. Export comparison')
+            transport=QPushButton('RTT3168 USB transport test (read-only)')
             close=QPushButton('Close')
             status=QLabel('Ready')
             status.setWordWrap(True)
-            for widget in (baseline,after,export,status,close):panel.addWidget(widget)
+            for widget in (baseline,after,transport,export,status,close):panel.addWidget(widget)
             after.setEnabled(False)
             export.setEnabled(False)
             results=queue.Queue()
@@ -178,10 +180,11 @@ def main():
                 state['busy']=True
                 baseline.setEnabled(False)
                 after.setEnabled(False)
+                transport.setEnabled(False)
                 export.setEnabled(False)
-                status.setText('Reading advertised feature reports…')
+                status.setText('Testing USB transport…' if which=='transport' else 'Reading advertised feature reports…')
                 def work():
-                    try:results.put((which,mouse_lab.snapshot(),None))
+                    try:results.put((which,rtt_probe.probe() if which=='transport' else mouse_lab.snapshot(),None))
                     except Exception as exc:results.put((which,None,str(exc)))
                 threading.Thread(target=work,daemon=True).start()
             def poll():
@@ -189,7 +192,11 @@ def main():
                 except queue.Empty:return
                 state['busy']=False
                 baseline.setEnabled(True)
+                transport.setEnabled(True)
                 if error:status.setText('Read failed: '+error)
+                elif which=='transport':
+                    state['comparison']=data
+                    status.setText(f"USB transport: {len(data['reads'])} successful register reads. Export results; no initialisation or lighting writes sent.")
                 elif which=='before':
                     state['before']=data
                     state['comparison']=None
@@ -204,6 +211,7 @@ def main():
                 if path:
                     try:Path(path).write_text(json.dumps(state['comparison'],indent=2),encoding='utf-8')
                     except OSError as exc:QMessageBox.warning(dialog,'Mouse lab',str(exc))
+            transport.clicked.connect(lambda:capture('transport'))
             baseline.clicked.connect(lambda:capture('before'))
             after.clicked.connect(lambda:capture('after'))
             export.clicked.connect(save)
