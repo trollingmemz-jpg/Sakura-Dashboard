@@ -50,6 +50,12 @@ class Engine:
         self.keyboard_frames = {}
         self.keyboard_refresh = {}
         self.ram_devices = {}
+        self.mouse_frames = {}
+        self.mouse_rows = {}
+        self.mouse_restore = set()
+        self.mouse_restore_attempts = {}
+        self.sleep_offset = self.suspend_offset()
+        self.resume_at = 0.0
         self.lock = threading.RLock()
     def initialise(self, attempts=3, delay=.5):
         """Discover and initialise supported devices; CLI scan remains read-only."""
@@ -134,6 +140,10 @@ class Engine:
 
     def close(self):
         with self.lock:
+            self.mouse_frames.clear()
+            self.mouse_rows.clear()
+            self.mouse_restore.clear()
+            self.mouse_restore_attempts.clear()
             self.keyboard_frames.clear()
             self.keyboard_refresh.clear()
             for key in list(self.sessions):self.drop_session(key)
@@ -159,9 +169,59 @@ class Engine:
     def keyboard_color(self, device, rgb):
         self.keyboard_zones(device,[rgb]*10)
 
+    @staticmethod
+    def suspend_offset():
+        # Linux CLOCK_BOOTTIME includes suspend; CLOCK_MONOTONIC excludes it.
+        if not hasattr(time,'CLOCK_BOOTTIME'):return None
+        try:return time.clock_gettime(time.CLOCK_BOOTTIME)-time.monotonic()
+        except OSError:return None
+
+    def mouse_identity(self, device):
+        path=self.harpoon_path(device)
+        if path is None:return None
+        try:
+            node=(Path('/sys/class/hidraw')/path.name/'device').resolve()
+            parent=next(p for p in node.parents if (p/'idVendor').is_file() and (p/'idProduct').is_file())
+            if (parent/'idVendor').read_text().strip().lower()!='1b1c' or (parent/'idProduct').read_text().strip().lower()!='1b3c':return None
+            serial=(parent/'serial').read_text().strip() if (parent/'serial').is_file() else ''
+            return (str(parent),serial)
+        except (OSError,StopIteration):return None
+
+    def restore_mice(self):
+        offset=self.suspend_offset()
+        if offset is not None:
+            if self.sleep_offset is not None and offset-self.sleep_offset>.5:
+                self.mouse_restore=set(self.mouse_frames)
+                self.mouse_restore_attempts={}
+                self.resume_at=time.monotonic()+1.0
+            self.sleep_offset=offset
+        if not self.mouse_restore or time.monotonic()<self.resume_at:return
+        # Rediscover USB interfaces without probing RAM or changing keyboard mode.
+        # Preserve device list and UI row identities.
+        probe=Engine(self.led_root)
+        probe.scan_linux_hid()
+        for key in list(self.mouse_restore):
+            candidates=[d for d in probe.devices if probe.mouse_identity(d)==key]
+            try:
+                if len(candidates)!=1:raise OSError('Mouse not ready after resume')
+                fresh=candidates[0]
+                self.write_mouse(fresh,self.mouse_frames[key])
+                old=self.mouse_rows.get(key)
+                if old is not None and any(d is old for d in self.devices):old.path=fresh.path
+                self.mouse_restore.discard(key)
+                self.mouse_restore_attempts.pop(key,None)
+            except OSError as exc:
+                attempts=self.mouse_restore_attempts.get(key,0)+1
+                self.mouse_restore_attempts[key]=attempts
+                if attempts>=3:
+                    self.mouse_restore.discard(key)
+                    self.notes.append('Mouse resume restoration failed: '+str(exc))
+                else:self.resume_at=time.monotonic()+1.0
+
     def maintain(self):
         # Desired frame survives a failed transport session.
         with self.lock:
+            self.restore_mice()
             for key,zones in list(self.keyboard_frames.items()):
                 if time.monotonic()-self.keyboard_refresh.get(key,0)<.15:continue
                 device=next((d for d in self.devices if d.path==key and d.identifier=='1B1C:1BFE'),None)
@@ -337,6 +397,18 @@ class Engine:
                 if not self.writable(device):device.status='Native RGB unavailable — permission or device error'
                 self.devices.append(device)
             except OSError: continue
+    def write_mouse(self, device, rgb):
+        harpoon=self.harpoon_path(device)
+        if harpoon is None:raise OSError('Mouse interface unavailable')
+        # Existing verified lighting-only HID report.
+        report=bytes((0,7,0x22,1,1,3,*rgb))+bytes(56)
+        fd=os.open(harpoon,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_rdev!=harpoon.stat().st_rdev or self.harpoon_path(device)!=harpoon:
+                raise OSError('Mouse interface changed')
+            if os.write(fd,report)!=len(report):raise OSError('Incomplete HID output report')
+        finally:os.close(fd)
+
     def set_color(self, device, rgb):
         if not any(d is device for d in self.devices) or not self.writable(device):
             raise ValueError('No verified writable driver for this device')
@@ -350,15 +422,13 @@ class Engine:
             return
         harpoon=self.harpoon_path(device)
         if harpoon is not None:
-            # Lighting-only 64-byte output report, with unnumbered HID report ID prefix.
-            # Protocol reference: https://holland.sh/post/crafting-drivers-libusb/
-            report=bytes((0,7,0x22,1,1,3,*rgb))+bytes(56)
-            fd=os.open(harpoon,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
-            try:
-                if os.fstat(fd).st_rdev!=harpoon.stat().st_rdev or self.harpoon_path(device)!=harpoon:
-                    raise OSError('Mouse interface changed')
-                if os.write(fd,report)!=len(report):raise OSError('Incomplete HID output report')
-            finally:os.close(fd)
+            with self.lock:
+                key=self.mouse_identity(device)
+                self.write_mouse(device,rgb)
+                if key is not None:
+                    self.mouse_frames[key]=tuple(rgb)
+                    self.mouse_rows[key]=device
+                    self.mouse_restore.discard(key)
             return
         if device.kind!='Linux LED':raise ValueError('No verified writable driver')
         p=Path(device.path)
@@ -374,4 +444,4 @@ class Engine:
         rows=[]
         for d in self.devices:
             row=asdict(d); row.pop('path'); rows.append(row)
-        return json.dumps({'engine':'Sakura RGB Engine 0.7.3','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
+        return json.dumps({'engine':'Sakura RGB Engine 0.8.1','os':platform.system(),'devices':rows,'notes':self.notes},indent=2)
