@@ -106,7 +106,7 @@ class Dashboard(QWidget):
   self.room_pending=(tuple(QColor(color).getRgb()[:3]),room_devices,room_level) if room_enabled and room_devices else None
   if not room_enabled:self.room_status='Room sync disabled'
   try:
-   payload=dict(enabled=enabled,color=color,heartbeat=time.time(),bars=self.bars,effect=self.display_options.get('chroma_effect','Spectrum'),palette=self.art_palette if self.display_options.get('album_theme') and not self.game_profile else [],adaptive=self.display_options.get('chroma_adaptive',True),rate=self.display_options.get('chroma_rate',30),visor=self.display_options.get('chroma_visor',True),visor_direction=self.visor_direction,visor_command_at=self.visor_command_at,visor_challenge=self.display_options.get('visor_challenge',False))
+   payload=dict(enabled=enabled,color=color,heartbeat=time.time(),bars=self.bars,effect=self.display_options.get('chroma_effect','Spectrum'),palette=self.art_palette if self.display_options.get('album_theme') and not self.game_profile else [],adaptive=self.display_options.get('chroma_adaptive',True),rate=self.display_options.get('chroma_rate',30),ripple_duration=self.display_options.get('ripple_duration',.75),visor=self.display_options.get('chroma_visor',True),visor_direction=self.visor_direction,visor_command_at=self.visor_command_at,visor_challenge=self.display_options.get('visor_challenge',False))
    if self.chroma_was_enabled!=enabled or (enabled and time.monotonic()-self.chroma_heartbeat>=.5):
     self.write_setting('dashboard-chroma.json',payload);self.chroma_heartbeat=time.monotonic()
    if enabled:
@@ -445,6 +445,8 @@ class Dashboard(QWidget):
   if not interpreter.is_file():interpreter=Path(sys.executable)
   hardware_visualiser=QCheckBox('Enable media-reactive hardware lighting');hardware_visualiser.setChecked(bool(view.get('hardware_visualiser',False)));features.addWidget(hardware_visualiser)
   chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect','Spectrum'));features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
+  ripple_speed=QSlider(Qt.Orientation.Horizontal);ripple_speed.setRange(25,200);ripple_speed.setValue(round(100*float(view.get('ripple_duration',.75))))
+  ripple_label=QLabel();ripple_speed.valueChanged.connect(lambda v:ripple_label.setText(f'Ripple travel time: {v/100:.2f} s (left = faster)'));ripple_label.setText(f'Ripple travel time: {ripple_speed.value()/100:.2f} s (left = faster)');features.addWidget(ripple_label);features.addWidget(ripple_speed)
   studio_button=QPushButton('Open Lighting Studio');features.addWidget(studio_button)
   def open_lighting_studio():
    from PySide6.QtWidgets import QGraphicsView,QGraphicsScene,QGraphicsRectItem,QGraphicsEllipseItem,QGraphicsItem,QHBoxLayout,QDoubleSpinBox
@@ -515,7 +517,7 @@ class Dashboard(QWidget):
    preview=QCheckBox('Animated ripple preview');preview.setChecked(True);outer.addWidget(preview)
    def animate():
     distances=[math.hypot(d.scenePos().x()-origin.pos().x(),d.scenePos().y()-origin.pos().y()) for dots in leds.values() for d in dots]
-    far=max(distances,default=1);age=time.monotonic()%1.1;front=min(age,.85)/.75
+    far=max(distances,default=1);duration=ripple_speed.value()/100;age=time.monotonic()%(duration+.35);front=min(age,duration+.1)/duration
     for dots in leds.values():
      for dot in dots:
       distance=math.hypot(dot.scenePos().x()-origin.pos().x(),dot.scenePos().y()-origin.pos().y())/max(90,far)
@@ -674,7 +676,7 @@ class Dashboard(QWidget):
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
    game={k:v.isChecked() for k,v in controls.items()};game.update(combat=combat.text().strip(),device=device.currentText().strip(),threshold=threshold.value())
    self.write_setting('dashboard-game.request',game)
-   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),chroma_effect=chroma_effect.currentText(),chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
+   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),chroma_effect=chroma_effect.currentText(),ripple_duration=ripple_speed.value()/100,chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
   except OSError as e:QMessageBox.warning(self,'RGB settings',str(e))
   if not self.sync_status:self.sync_started=False;self.ensure_sync()
  def write_setting(self,name,data):
