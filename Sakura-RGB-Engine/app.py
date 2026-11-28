@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 from engine import Engine
 from compatibility import CompatibilityBackend
+import beta_update
 
 def main():
     if '--scan' in sys.argv:
@@ -124,6 +125,42 @@ def main():
             self.timer.timeout.connect(self.poll)
             self.timer.start(100)
             self.refresh()
+            self.update_results=queue.Queue()
+            self.update_running=False
+            if platform.system()=='Windows':
+                self.update_button=QPushButton('Check for beta updates')
+                layout.addWidget(self.update_button)
+                self.update_button.clicked.connect(lambda:self.check_beta(True))
+                self.update_timer=QTimer(self)
+                self.update_timer.timeout.connect(self.poll_beta)
+                self.update_timer.start(250)
+                QTimer.singleShot(1500,lambda:self.check_beta(False))
+
+        def check_beta(self,manual):
+            if self.update_running:return
+            self.update_running=True
+            self.update_button.setEnabled(False)
+            def work():
+                try:self.update_results.put((manual,beta_update.check(),None))
+                except Exception as exc:self.update_results.put((manual,None,str(exc)))
+            threading.Thread(target=work,daemon=True).start()
+
+        def poll_beta(self):
+            try:manual,result,error=self.update_results.get_nowait()
+            except queue.Empty:return
+            self.update_running=False
+            self.update_button.setEnabled(True)
+            if error:
+                if manual:QMessageBox.information(self,'Beta updates',error)
+                return
+            if result is None:
+                if manual:QMessageBox.information(self,'Beta updates','You are on the latest available engine beta.')
+                return
+            number,url=result
+            if QMessageBox.question(self,'Engine beta update',f'Windows engine beta {number} is available. Open the official release to download it?')==QMessageBox.StandardButton.Yes:
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(QUrl(url))
 
         def keepalive(self):
             failures=0
