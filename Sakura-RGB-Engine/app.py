@@ -11,6 +11,7 @@ from pathlib import Path
 from engine import Engine
 from compatibility import CompatibilityBackend
 import beta_update
+import keyboard_probe
 
 def main():
     if '--scan' in sys.argv:
@@ -128,6 +129,13 @@ def main():
             self.update_results=queue.Queue()
             self.update_running=False
             if platform.system()=='Windows':
+                self.probe_results=queue.Queue()
+                self.probe_button=QPushButton('Identify keyboard / mouse (diagnostics)')
+                layout.addWidget(self.probe_button)
+                self.probe_button.clicked.connect(self.start_keyboard_probe)
+                self.probe_timer=QTimer(self)
+                self.probe_timer.timeout.connect(self.poll_keyboard_probe)
+                self.probe_timer.start(250)
                 self.update_button=QPushButton('Check for beta updates')
                 layout.addWidget(self.update_button)
                 self.update_button.clicked.connect(lambda:self.check_beta(True))
@@ -135,6 +143,30 @@ def main():
                 self.update_timer.timeout.connect(self.poll_beta)
                 self.update_timer.start(250)
                 QTimer.singleShot(1500,lambda:self.check_beta(False))
+
+        def start_keyboard_probe(self):
+            if self.busy or self.compatibility:
+                QMessageBox.information(self,'Keyboard diagnostics','Finish scanning and use native discovery mode first.')
+                return
+            path,_=QFileDialog.getSaveFileName(self,'Save keyboard and mouse diagnostics','Sakura-Keyboard-Diagnostics.json','JSON report (*.json)')
+            if not path:return
+            self.probe_button.setEnabled(False)
+            self.status.setText('Collecting read-only keyboard and mouse metadata…')
+            def work():
+                try:
+                    data=keyboard_probe.collect()
+                    Path(path).write_text(json.dumps(data,indent=2),encoding='utf-8')
+                    self.probe_results.put((True,path))
+                except Exception as exc:self.probe_results.put((False,str(exc)))
+            threading.Thread(target=work,daemon=True).start()
+
+        def poll_keyboard_probe(self):
+            try:ok,message=self.probe_results.get_nowait()
+            except queue.Empty:return
+            self.probe_button.setEnabled(True)
+            self.status.setText('Keyboard diagnostics saved. Review before sharing.' if ok else 'Keyboard diagnostics failed.')
+            if ok:QMessageBox.information(self,'Keyboard diagnostics','Report saved to '+message)
+            else:QMessageBox.warning(self,'Keyboard diagnostics',message)
 
         def check_beta(self,manual):
             if self.update_running:return
