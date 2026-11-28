@@ -238,7 +238,7 @@ def main():
             dialog=QDialog(self)
             dialog.setWindowTitle('Strict RGB scan — M1-131')
             panel=QVBoxLayout(dialog)
-            notice=QLabel('Windows only | 093A:2533 rev 0100 | minimum 500 ms between commands | zero error tolerance | no input control, MSI access or persistent writes. No approved commands are currently available.')
+            notice=QLabel('Windows only | 093A:2533 rev 0100 | minimum 500 ms between commands | zero error tolerance | no input control, MSI access or persistent writes. Candidates are loaded from the packaged database; unverified candidates remain locked.')
             notice.setWordWrap(True)
             panel.addWidget(notice)
             table=QTableWidget(0,3)
@@ -255,7 +255,7 @@ def main():
             export.setEnabled(False)
             for widget in (start,stop,export):panel.addWidget(widget)
             report={'schema':1,'device':'093A:2533','revision':256,'minimum_interval_ms':500,
-                    'approved_candidates':0,'commands_sent':0,'attempts':[],'issues':[],
+                    'approved_candidates':0,'packaged_candidates':0,'candidates':[],'commands_sent':0,'attempts':[],'issues':[],
                     'status':'ready','verified_profiles':[]}
             log_path=None
             def persist():
@@ -292,7 +292,21 @@ def main():
                         record('Platform check','HALTED','Windows only')
                     else:
                         record('Platform check','PASS')
-                        record('Reviewed RGB-only command allowlist','HALTED','No verified RGB-only non-persistent command sequence for this exact mouse. No hardware commands sent.')
+                        database=json.loads((Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parent))/'protocol_database.json').read_text(encoding='utf-8'))
+                        matches=[e for e in database['protocols'] if e.get('id')=='pixart-cyberpower' and e.get('vid_pid')=='093A:2533' and e.get('revision')==256 and e.get('platform')=='Windows' and e.get('interface')==1 and e.get('usage_page')==65280 and e.get('usage')==1 and e.get('feature_length')==325]
+                        if len(matches)!=1:raise ValueError('Exact candidate database entry missing or ambiguous')
+                        candidate=matches[0]['rgb_candidates']
+                        if candidate.get('source')!='https://github.com/AzaOne/rtt3168ctl/blob/main/SPEC.md' or candidate.get('bank')!=1 or candidate.get('register')!=10 or candidate.get('mask')!=240 or candidate.get('preserve_mask')!=15:raise ValueError('Unexpected candidate definition')
+                        modes=candidate['modes']
+                        if {m['value'] for m in modes}!={0,32,64,96,128,160,224} or len(modes)!=7:raise ValueError('Unexpected candidate set')
+                        blockers=candidate.get('blockers',[])
+                        report['packaged_candidates']=len(modes)
+                        report['candidates']=[{'name':m['name'],'value':m['value'],'register':10,'bank':1,'source':candidate['source'],'transport':candidate['transport'],'execution_allowed':False,'status':'BLOCKED','blockers':blockers+['No reviewed exact-device volatile RGB executor implemented']} for m in modes]
+                        record('Load and validate packaged RGB candidate database','PASS')
+                        # Candidate review is offline metadata only, not a hardware attempt.
+                        for c in report['candidates']:
+                            record('Candidate review: '+c['name']+' (0x%02X)' % c['value'],'BLOCKED')
+                        record('Reviewed RGB-only command allowlist','HALTED','; '.join(blockers+['No reviewed exact-device volatile RGB executor implemented. No hardware commands sent.']))
                     status.setText('HALTED — '+report['issues'][-1]+' Log: '+str(log_path))
                 except Exception as exc:
                     report['status']='halted'
