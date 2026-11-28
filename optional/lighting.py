@@ -41,9 +41,9 @@ def chroma_data(now=None,data=None):
         palette=[]
         for c in data.get('palette',[])[:4]:
             if isinstance(c,str) and len(c)==7 and c.startswith('#'):palette.append(tuple(int(c[i:i+2],16) for i in (1,3,5)))
-        return rgb,bars,dict(effect=data.get('effect','Spectrum'),palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
+        return rgb,bars,dict(effect=data.get('effect','Spectrum'),palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
-def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None):
+def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None,duration=.75):
     def level(lo,hi):
         values=bars[lo:hi]
         return sum(values)/len(values) if values else 0.
@@ -60,15 +60,15 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
             combined=0.
             for started,strength in waves:
                 age=now-started
-                if age<0 or age>=.85:continue
+                if age<0 or age>=duration+.1:continue
                 width=max(.055+.02*strength, .8/max(1,count-1)) if count>1 else .12
                 # Symmetric wavefronts travel at constant speed from the centre.
-                front=.5*age/.75
+                front=.5*age/duration
                 pulse=max(0.,1-abs(x-front)/width)
                 pulse=pulse*pulse*(3-2*pulse)
                 attack=min(1.,age/.075)
                 attack=attack*attack*(3-2*attack)
-                release=min(1.,max(0.,(.85-age)/.10))
+                release=min(1.,max(0.,(duration+.1-age)/.10))
                 amount=pulse*strength*attack*release
                 combined=max(combined,amount)
             result.append(tuple(round(c*brightness/100*combined) for c in base))
@@ -136,14 +136,14 @@ def build_light_path(segments,counts):
         offset+=w
     return positions
 
-def path_ripple_frame(base,count,brightness,positions,waves,now):
+def path_ripple_frame(base,count,brightness,positions,waves,now,duration=.75):
     values=[(0,0,0)]*count
     for started,strength in waves:
         age=now-started
-        if not 0<=age<.85:continue
-        front=age/.75
+        if not 0<=age<duration+.1:continue
+        front=age/duration
         attack=min(1.,age/.075);attack=attack*attack*(3-2*attack)
-        release=min(1.,max(0.,(.85-age)/.10))
+        release=min(1.,max(0.,(duration+.1-age)/.10))
         width=.07+.025*strength
         for i,points in positions.items():
             if not 0<=i<count:continue
@@ -376,9 +376,9 @@ def main():
                     except ValueError:continue
             chroma=chroma_data(data=packet) if packet is not None else None
             if chroma is None:chroma=chroma_data()
-            effect_name='Spectrum';palette=[];bars=[];latency=0.
+            effect_name='Spectrum';palette=[];bars=[];latency=0.;duration=.75
             if chroma:
-                bars=chroma[1];meta=chroma[2];rate=meta['rate'];effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
+                bars=chroma[1];meta=chroma[2];rate=meta['rate'];duration=meta['ripple_duration'];effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
                 bass=sum(bars[:12])/12;energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
                 # Centre ripple responds to concentrated low-end energy as well
                 # as attacks; sustained bass can emit a spaced train of waves.
@@ -402,8 +402,8 @@ def main():
                 if trigger:
                     beat_at=now
                     ripples.append((now,strength))
-                    ripples=ripples[-8:]
-                ripples=[wave for wave in ripples if now-wave[0]<.85]
+                    ripples=ripples[-12:]
+                ripples=[wave for wave in ripples if now-wave[0]<duration+.1]
                 bass_avg+=.04*(bass-bass_avg)
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
@@ -445,8 +445,8 @@ def main():
                     count=1 if k=='mouse' else len(devices[k].leds) if k in devices else 0
                     if not count:continue
                     if p['mode']=='Blackout':values=[(0,0,0)]*count
-                    elif effect_name in ('Custom path','Canvas ripple'):values=path_ripple_frame(base,count,power,path_positions.get(k,{}),ripples,now)
-                    else:values=reactive_frame(base,bars,k,count,power,effect_name,palette,now-beat_at,now,ripples)
+                    elif effect_name in ('Custom path','Canvas ripple'):values=path_ripple_frame(base,count,power,path_positions.get(k,{}),ripples,now,duration)
+                    else:values=reactive_frame(base,bars,k,count,power,effect_name,palette,now-beat_at,now,ripples,duration)
                 else:
                     rgb=frame(base,effect,power,now);values=[rgb]*(1 if k=='mouse' else len(devices[k].leds) if k in devices else 0)
                 if not values:continue
