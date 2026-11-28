@@ -1,6 +1,8 @@
 import sys
 import threading
 import queue
+import shutil
+import subprocess
 from pathlib import Path
 from engine import Engine
 
@@ -23,8 +25,9 @@ def main():
             self.engine=Engine()
             self.results=queue.Queue()
             self.busy=False
+            self.compatibility=False
             self.color=QColor('#f478d7')
-            self.setWindowTitle('Sakura RGB Engine 0.2')
+            self.setWindowTitle('Sakura RGB Engine 0.3')
             self.resize(1000,600)
             self.setMinimumSize(660,420)
             self.setStyleSheet("""
@@ -94,7 +97,7 @@ def main():
                 self.logo.clear()
                 self.setWindowIcon(QIcon())
         def refresh(self):
-            if self.busy:return
+            if self.busy or self.compatibility:return
             self.busy=True
             self.scan_button.setEnabled(False)
             self.apply_button.setEnabled(False)
@@ -102,12 +105,12 @@ def main():
             self.table.clearSelection()
             self.status.setText('Scanning hardware without sending device commands…')
             def work():
-                try:self.engine.scan();self.results.put(None)
-                except Exception as e:self.results.put(type(e).__name__)
+                try:self.results.put(self.engine.initialise())
+                except Exception as e:self.results.put({'status':'failed','attempts':0,'error':type(e).__name__})
             threading.Thread(target=work,daemon=True).start()
 
         def poll(self):
-            try:error=self.results.get_nowait()
+            try:result=self.results.get_nowait()
             except queue.Empty:return
             self.table.setRowCount(0)
             for i,d in enumerate(self.engine.devices):
@@ -118,7 +121,36 @@ def main():
             self.scan_button.setEnabled(True)
             self.export_button.setEnabled(True)
             self.selection()
-            self.status.setText('Scan failed: '+error if error else f'{len(self.engine.devices)} interfaces / modules found. '+ ' '.join(self.engine.notes))
+            self.status.setText(f"{len(self.engine.devices)} interfaces / modules found. Native status: {result['status']}. "+' '.join(self.engine.notes))
+            if result['status']!='ready':
+                self.offer_fallback(result['status'])
+
+        def offer_fallback(self, reason):
+            box=QMessageBox(self)
+            box.setWindowTitle('Hardware compatibility')
+            box.setText('No verified native lighting driver is available.' if reason=='unsupported' else 'Native lighting initialisation or colour control failed.')
+            box.setInformativeText('Would you like to open OpenRGB compatibility mode? Native control will stop in this window.')
+            switch=box.addButton('Switch to OpenRGB',QMessageBox.ButtonRole.AcceptRole)
+            retry=box.addButton('Retry native engine',QMessageBox.ButtonRole.ActionRole)
+            box.addButton('Not now',QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton()==retry:
+                QTimer.singleShot(0,self.refresh)
+            elif box.clickedButton()==switch:
+                executable=shutil.which('openrgb') or shutil.which('OpenRGB.exe')
+                if not executable:
+                    QMessageBox.information(self,'OpenRGB unavailable','OpenRGB is not installed or is not on the application search path. Native control has not been switched.')
+                    return
+                try:
+                    subprocess.Popen([executable],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                except OSError as exc:
+                    QMessageBox.warning(self,'OpenRGB could not start',str(exc))
+                    return
+                self.compatibility=True
+                self.scan_button.setEnabled(False)
+                self.apply_button.setEnabled(False)
+                self.status.setText('OpenRGB launched. Native writes disabled in this window. Close OpenRGB before restarting native control.')
+
 
         def selected(self):
             row=self.table.currentRow()
@@ -128,18 +160,21 @@ def main():
 
         def selection(self):
             d=self.selected()
-            self.apply_button.setEnabled(d is not None and d.kind=='Linux LED')
+            self.apply_button.setEnabled(not self.compatibility and d is not None and self.engine.writable(d))
 
         def choose(self):
             d=self.selected()
-            if d is None or d.kind!='Linux LED':return
+            if self.compatibility or d is None or not self.engine.writable(d):return
             color=QColorDialog.getColor(self.color,self,'Choose lighting colour')
             if not color.isValid():return
             try:
-                self.engine.set_color(d,(color.red(),color.green(),color.blue()))
+                self.engine.set_color_retry(d,(color.red(),color.green(),color.blue()))
                 self.color=color
                 self.status.setText('Colour applied.')
-            except (OSError,ValueError) as e:QMessageBox.warning(self,'Lighting',str(e))
+            except OSError as e:
+                self.status.setText('Native colour write failed: '+str(e))
+                self.offer_fallback('failed')
+            except ValueError as e:QMessageBox.warning(self,'Lighting',str(e))
 
         def save(self):
             if self.busy:return
