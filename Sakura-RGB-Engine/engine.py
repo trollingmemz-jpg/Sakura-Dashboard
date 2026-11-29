@@ -53,6 +53,7 @@ class Engine:
         self.verification_mode='full'
         self.minimal_devices=set()
         self.hid_verified={};self.ram_verified={};self.mouse_verified={}
+        self.mouse_sessions = {}
         self.mouse_frames = {}
         self.mouse_rows = {}
         self.mouse_restore = set()
@@ -204,8 +205,16 @@ class Engine:
             if session:
                 os.close(session['fd'])
 
+    def close_mouse_sessions(self):
+        with self.lock:
+            for fd,generation in self.mouse_sessions.values():
+                try:os.close(fd)
+                except OSError:pass
+            self.mouse_sessions.clear()
+
     def close(self):
         with self.lock:
+            self.close_mouse_sessions()
             self.hid_verified.clear();self.ram_verified.clear();self.mouse_verified.clear()
             self.dpi_feedback.clear()
             self.g413_frames.clear()
@@ -304,6 +313,7 @@ class Engine:
         with self.lock:
             offset=self.suspend_offset()
             if offset is not None and self.sleep_offset is not None and offset-self.sleep_offset>.5:
+                self.close_mouse_sessions()
                 self.hid_verified.clear();self.ram_verified.clear();self.mouse_verified.clear()
             self.restore_mice()
             for key,zones in list(self.keyboard_frames.items()):
@@ -659,16 +669,36 @@ class Engine:
                     for r in (self.harpoon_dpi_query(device,0xd0+i,0) for i in range(6))]
 
     def write_mouse(self, device, rgb):
-        harpoon=self.harpoon_path(device)
-        if harpoon is None:raise OSError('Mouse interface unavailable')
-        # Existing verified lighting-only HID report.
-        report=bytes((0,7,0x22,1,1,3,*rgb))+bytes(56)
-        fd=os.open(harpoon,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
-        try:
-            if os.fstat(fd).st_rdev!=harpoon.stat().st_rdev or self.harpoon_path(device)!=harpoon:
-                raise OSError('Mouse interface changed')
-            if os.write(fd,report)!=len(report):raise OSError('Incomplete HID output report')
-        finally:os.close(fd)
+        # Reuse a verified, write-only HID descriptor for live frames.
+        with self.lock:
+            harpoon=self.harpoon_path(device)
+            key=str(device.path)
+            try:
+                if harpoon is None:raise OSError('Mouse interface unavailable')
+                node=Path('/sys/class/hidraw')/harpoon.name/'device'
+                st=harpoon.stat()
+                generation=(str(node.resolve(strict=True)),st.st_dev,st.st_ino,st.st_rdev)
+                session=self.mouse_sessions.get(key)
+                if session is not None and session[1]!=generation:
+                    self.close_mouse_sessions()
+                    session=None
+                if session is None:
+                    fd=os.open(harpoon,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+                    try:
+                        opened=os.fstat(fd)
+                        if (opened.st_dev,opened.st_ino,opened.st_rdev)!=(st.st_dev,st.st_ino,st.st_rdev) or self.harpoon_path(device)!=harpoon:
+                            raise OSError('Mouse interface changed')
+                    except BaseException:
+                        os.close(fd);raise
+                    self.mouse_sessions[key]=(fd,generation)
+                else:fd=session[0]
+                report=bytes((0,7,0x22,1,1,3,*rgb))+bytes(56)
+                if os.write(fd,report)!=len(report):raise OSError('Incomplete HID output report')
+            except (OSError,ValueError):
+                self.close_mouse_sessions()
+                self.hid_verified.pop((key,0x1b3c),None)
+                self.mouse_verified.pop(key,None)
+                raise
 
     def set_color(self, device, rgb):
         if not any(d is device for d in self.devices) or not self.writable(device):

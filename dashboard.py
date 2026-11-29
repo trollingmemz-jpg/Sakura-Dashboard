@@ -467,13 +467,17 @@ class Dashboard(QWidget):
   interpreter=Path.home()/'.local/share/sakura-game-sync/venv/bin/python'
   if not interpreter.is_file():interpreter=Path(sys.executable)
   hardware_visualiser=QCheckBox('Enable media-reactive hardware lighting');hardware_visualiser.setChecked(bool(view.get('hardware_visualiser',False)));features.addWidget(hardware_visualiser)
-  backend_status=QLabel('RGB backend: waiting for lighting status');backend_status.setWordWrap(True);backend_status.setStyleSheet('color:#76d6ce;font-weight:600');features.addWidget(backend_status)
-  verification=QComboBox();verification.addItems(['Full verification — compatibility','Cached verification — experimental']);verification.setCurrentIndex(1 if view.get('rgb_verification')=='cached' else 0);features.addWidget(QLabel('Native RGB verification'));features.addWidget(verification)
-  verification_hint=QLabel('Cached mode rechecks device identities every 2 seconds and on reconnect. Required protocol replies remain enabled.');verification_hint.setWordWrap(True);features.addWidget(verification_hint)
+  testing=QWidget();testing_layout=QVBoxLayout(testing);testing_index=tabs.addTab(testing,'Testing')
+  testing_button=QPushButton('Open Testing');testing_button.clicked.connect(lambda:tabs.setCurrentIndex(testing_index));features.addWidget(testing_button)
+  testing_heading=QLabel('Sakura Lighting — Testing');testing_heading.setStyleSheet('font-size:20px;font-weight:bold;color:#76d6ce');testing_layout.addWidget(testing_heading)
+  testing_note=QLabel('Linux development diagnostics and experimental engine controls. Changes take effect after saving Settings.');testing_note.setWordWrap(True);testing_layout.addWidget(testing_note)
+  backend_status=QLabel('RGB backend: waiting for lighting status');backend_status.setWordWrap(True);backend_status.setStyleSheet('color:#76d6ce;font-weight:600');testing_layout.addWidget(backend_status)
+  verification=QComboBox();verification.addItems(['Full verification — compatibility','Cached verification — experimental']);verification.setCurrentIndex(1 if view.get('rgb_verification')=='cached' else 0);testing_layout.addWidget(QLabel('Native RGB verification'));testing_layout.addWidget(verification)
+  verification_hint=QLabel('Cached mode rechecks device identities every 2 seconds and on reconnect. Required protocol replies remain enabled.');verification_hint.setWordWrap(True);testing_layout.addWidget(verification_hint)
   saved_minimal=view.get('rgb_minimal_devices',[])
   minimal_devices=set(k for k in ('keyboard','mouse','ram') if isinstance(saved_minimal,list) and k in saved_minimal)
-  critical_button=QPushButton('Critical Engine Settings');critical_button.setStyleSheet('color:#ff9292;font-weight:bold;padding:8px');features.addWidget(critical_button)
-  critical_summary=QLabel();critical_summary.setWordWrap(True);features.addWidget(critical_summary)
+  critical_button=QPushButton('Critical Engine Settings');critical_button.setStyleSheet('color:#ff9292;font-weight:bold;padding:8px');testing_layout.addWidget(critical_button)
+  critical_summary=QLabel();critical_summary.setWordWrap(True);testing_layout.addWidget(critical_summary)
   def refresh_critical():
    critical_summary.setText('Minimal verification: '+(', '.join({'keyboard':'Keyboard','mouse':'Mouse','ram':'Both RAM sticks'}[k] for k in ('keyboard','mouse','ram') if k in minimal_devices) or 'Disabled'))
   def open_critical():
@@ -721,7 +725,7 @@ class Dashboard(QWidget):
   chroma_adaptive=QCheckBox('Adaptive audio sensitivity');chroma_adaptive.setChecked(bool(view.get('chroma_adaptive',True)));features.addWidget(chroma_adaptive)
   reactive_hint=QLabel('Automatically runs Sakura Lighting in the background. Keyboard, RAM and mouse react to local Spotify audio; album colours are used when enabled.');reactive_hint.setWordWrap(True);features.addWidget(reactive_hint)
   feature_status=QLabel();feature_status.setWordWrap(True);features.addWidget(feature_status)
-  reactive_status=QLabel();reactive_status.setWordWrap(True);features.addWidget(reactive_status)
+  reactive_status=QLabel();reactive_status.setWordWrap(True);testing_layout.addWidget(reactive_status)
   def refresh_reactive():
    if not self.display_options.get('hardware_visualiser',False):backend_status.setText('Media RGB backend: inactive');reactive_status.setText('Media lighting is disabled');return
    try:
@@ -734,6 +738,7 @@ class Dashboard(QWidget):
    except (OSError,ValueError,KeyError,TypeError):pass
    backend_status.setText('RGB backend: waiting for live status')
    reactive_status.setText(self.chroma_error or 'Starting media lighting / waiting for hardware')
+  testing_layout.addStretch()
   reactive_timer=QTimer(dlg);reactive_timer.timeout.connect(refresh_reactive);reactive_timer.start(500);refresh_reactive()
   install_btn=QPushButton('Install / update Sakura Lighting');launch_btn=QPushButton('Open Sakura Lighting');remove_btn=QPushButton('Uninstall Sakura Lighting')
   def refresh_feature():
