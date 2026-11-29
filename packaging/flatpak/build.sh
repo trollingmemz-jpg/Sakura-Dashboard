@@ -33,8 +33,12 @@ flatpak build --filesystem="$work" app sh -euc '
     cd krb5/src
     autoreconf -fi
     ./configure --prefix=/app --libdir=/app/lib --disable-static --disable-nls
-    make -j"$(nproc)"
-    make -C lib install
+    make -s -j"$(nproc)"
+    cp -a lib/gssapi/libgssapi_krb5.so.2* lib/krb5/libkrb5.so.3* \
+        lib/crypto/libk5crypto.so.3* util/et/libcom_err.so.3* \
+        util/support/libkrb5support.so.0* /app/lib/
+    strip --strip-unneeded /app/lib/libgssapi_krb5.so.2.* /app/lib/libkrb5.so.3.* \
+        /app/lib/libk5crypto.so.3.* /app/lib/libcom_err.so.3.* /app/lib/libkrb5support.so.0.*
     install -Dm644 ../NOTICE /app/share/licenses/krb5/NOTICE
     # Sakura uses Qt Widgets and the desktop browser, so omit embedded Chromium.
     qt=/app/lib/python3.13/site-packages/PySide6

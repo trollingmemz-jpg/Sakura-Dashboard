@@ -13,6 +13,7 @@ permissions:
   contents: write
 concurrency:
   group: flatpak-beta-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   package:
     if: github.ref == 'refs/heads/main'
