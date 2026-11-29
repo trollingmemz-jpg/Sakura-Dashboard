@@ -1,21 +1,40 @@
 """Optional bundled lifecycle chimes, played locally at reduced volume."""
 from pathlib import Path
+import sys, shutil
+from PySide6.QtCore import QProcess
 from PySide6.QtCore import QUrl,QEventLoop,QTimer
 class SakuraSounds:
  def __init__(self,owner):
-  self.owner=owner;self.effect=None;self.closed=False
+  self.owner=owner;self.effect=None;self.closed=False;self.process=None
+  self.pw_play=shutil.which('pw-play') if sys.platform.startswith('linux') else None
   try:
    from PySide6.QtMultimedia import QSoundEffect
    self.effect=QSoundEffect(owner)
   except Exception:pass
  def play(self,name,wait=False):
-  if not self.effect or not self.owner.display_options.get('sounds_enabled',True):return False
+  if not self.owner.display_options.get('sounds_enabled',True):return False
   path=Path(__file__).resolve().parent/'sounds'/(name+'.wav')
   if not path.is_file():return False
+  volume=max(0,min(100,int(self.owner.display_options.get('sounds_volume',70))))/100
+  if self.pw_play:
+   try:
+    if self.process is not None:
+     if self.process.state()!=QProcess.ProcessState.NotRunning:
+      self.process.kill();self.process.waitForFinished(500)
+     self.process.deleteLater()
+    self.process=QProcess(self.owner)
+    self.process.start(self.pw_play,['--volume='+str(volume),str(path)])
+    if self.process.waitForStarted(500):
+     if wait:
+      if not self.process.waitForFinished(5200):
+       self.process.kill();self.process.waitForFinished(500)
+     if self.process.state()!=QProcess.ProcessState.NotRunning or (self.process.exitStatus()==QProcess.ExitStatus.NormalExit and self.process.exitCode()==0):return True
+   except (OSError,RuntimeError):pass
+  if not self.effect:return False
   try:
    from PySide6.QtMultimedia import QSoundEffect
    self.effect.stop()
-   self.effect.setVolume(max(0,min(100,int(self.owner.display_options.get('sounds_volume',70))))/100)
+   self.effect.setVolume(volume)
    self.effect.setSource(QUrl.fromLocalFile(str(path)))
    self.effect.setLoopCount(1)
    if not wait:self.effect.play();return True
