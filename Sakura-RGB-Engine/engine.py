@@ -50,6 +50,8 @@ class Engine:
         self.keyboard_frames = {}
         self.keyboard_refresh = {}
         self.ram_devices = {}
+        self.verification_mode='full'
+        self.hid_verified={};self.ram_verified={};self.mouse_verified={}
         self.mouse_frames = {}
         self.mouse_rows = {}
         self.mouse_restore = set()
@@ -90,12 +92,17 @@ class Engine:
             return None
         try:
             node=Path('/sys/class/hidraw')/p.name/'device'
+            generation=(str(node.resolve(strict=True)),p.stat().st_rdev,p.stat().st_ino)
+            key=(str(p),product)
+            cached=self.hid_verified.get(key)
+            if self.verification_mode=='cached' and cached and cached[0]==generation and time.monotonic()-cached[1]<2 and os.access(p,os.W_OK):return p
             fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
             bus,vendor,actual_product=(int(x,16) for x in fields['HID_ID'].split(':'))
             if (bus,vendor,actual_product)!=(3,0x1b1c,product):return None
             iface=next((parent for parent in node.resolve().parents if (parent/'bInterfaceNumber').is_file()),None)
             if iface is None or int((iface/'bInterfaceNumber').read_text().strip(),16)!=1:return None
             if not stat.S_ISCHR(p.stat().st_mode) or not os.access(p,os.W_OK):return None
+            self.hid_verified[key]=(generation,time.monotonic())
             return p
         except (OSError,ValueError,KeyError):return None
 
@@ -190,6 +197,7 @@ class Engine:
 
     def close(self):
         with self.lock:
+            self.hid_verified.clear();self.ram_verified.clear();self.mouse_verified.clear()
             self.dpi_feedback.clear()
             self.g413_frames.clear()
             self.mouse_frames.clear()
@@ -239,8 +247,13 @@ class Engine:
             node=(Path('/sys/class/hidraw')/path.name/'device').resolve()
             parent=next(p for p in node.parents if (p/'idVendor').is_file() and (p/'idProduct').is_file())
             if (parent/'idVendor').read_text().strip().lower()!='1b1c' or (parent/'idProduct').read_text().strip().lower()!='1b3c':return None
+            st=path.stat();generation=(str(node),st.st_ino,st.st_rdev)
+            cached=self.mouse_verified.get(str(path))
+            if self.verification_mode=='cached' and cached and cached[0]==generation and time.monotonic()-cached[1]<2:return cached[2]
             serial=(parent/'serial').read_text().strip() if (parent/'serial').is_file() else ''
-            return (str(parent),serial)
+            identity=(str(parent),serial)
+            self.mouse_verified[str(path)]=(generation,time.monotonic(),identity)
+            return identity
         except (OSError,StopIteration):return None
 
     def restore_mice(self):
@@ -377,7 +390,7 @@ class Engine:
         return info[28]
 
     def scan_ram(self):
-        self.ram_devices.clear()
+        self.ram_devices.clear();self.ram_verified.clear()
         if os.environ.get('SAKURA_RAM_TEST')!='1':return
         try:
             from smbus2 import SMBus
@@ -423,9 +436,18 @@ class Engine:
                 raise OSError('RAM bus unavailable')
             from smbus2 import SMBus
             with SMBus(number) as bus:
-                protocol=self.ram_identity(bus,address)
-                if protocol is None or protocol<4:raise OSError('RAM identity verification failed')
-                bus.write_block_data(address,0x31,list(packet))
+                key=(number,address)
+                node=Path(f'/dev/i2c-{number}');st=node.stat()
+                generation=(st.st_dev,st.st_ino,st.st_rdev,str((Path('/sys/bus/i2c/devices')/f'i2c-{number}').resolve(strict=True)))
+                cached=self.ram_verified.get(key)
+                try:
+                    if self.verification_mode!='cached' or not cached or cached[0]!=generation or time.monotonic()-cached[1]>=2:
+                        protocol=self.ram_identity(bus,address)
+                        if protocol is None or protocol<4:raise OSError('RAM identity verification failed')
+                        self.ram_verified[key]=(generation,time.monotonic())
+                    bus.write_block_data(address,0x31,list(packet))
+                except Exception:
+                    self.ram_verified.pop(key,None);raise
 
     def writable(self, device):
         if self.g413_path(device) is not None:return True
@@ -461,6 +483,7 @@ class Engine:
                 time.sleep(delay)
 
     def scan(self):
+        self.hid_verified.clear();self.ram_verified.clear();self.mouse_verified.clear()
         self.devices, self.notes = [], []
         if platform.system() == 'Linux':
             self.scan_linux_hid()
