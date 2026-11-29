@@ -461,12 +461,13 @@ class Dashboard(QWidget):
   fps=QComboBox();fps.addItems(['30 FPS','60 FPS']);fps.setCurrentIndex(0 if view.get('fps',60)==30 else 1);dform.addRow('Refresh rate',fps)
   optional=QWidget();features=QVBoxLayout(optional);tabs.addTab(optional,'Optional features')
   heading=QLabel('Sakura Lighting');heading.setStyleSheet('font-size:20px;font-weight:bold;color:#f478d7');features.addWidget(heading)
-  desc=QLabel('Standalone RGB controller for your keyboard, both RAM sticks and mouse. Uses the existing OpenLinkHub and ckb-next backends.');desc.setWordWrap(True);features.addWidget(desc)
+  desc=QLabel('Standalone RGB controller for your keyboard, both RAM sticks and mouse. Uses the native Sakura RGB Engine when available; legacy mode is also supported.');desc.setWordWrap(True);features.addWidget(desc)
   installed=Path.home()/'.local/share/sakura-lighting/lighting.py'
   package=Path(__file__).resolve().parent/'optional/lighting.py'
   interpreter=Path.home()/'.local/share/sakura-game-sync/venv/bin/python'
   if not interpreter.is_file():interpreter=Path(sys.executable)
   hardware_visualiser=QCheckBox('Enable media-reactive hardware lighting');hardware_visualiser.setChecked(bool(view.get('hardware_visualiser',False)));features.addWidget(hardware_visualiser)
+  backend_status=QLabel('RGB backend: waiting for lighting status');backend_status.setWordWrap(True);backend_status.setStyleSheet('color:#76d6ce;font-weight:600');features.addWidget(backend_status)
   chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect') if view.get('chroma_effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic') else 'Spectrum');features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
   ripple_speed=QSlider(Qt.Orientation.Horizontal);ripple_speed.setRange(25,200);ripple_speed.setValue(round(100*float(view.get('ripple_duration',.75))))
   ripple_label=QLabel();ripple_speed.valueChanged.connect(lambda v:ripple_label.setText(f'Ripple travel time: {v/100:.2f} s (left = faster)'));ripple_label.setText(f'Ripple travel time: {ripple_speed.value()/100:.2f} s (left = faster)');features.addWidget(ripple_label);features.addWidget(ripple_speed)
@@ -697,11 +698,16 @@ class Dashboard(QWidget):
   feature_status=QLabel();feature_status.setWordWrap(True);features.addWidget(feature_status)
   reactive_status=QLabel();reactive_status.setWordWrap(True);features.addWidget(reactive_status)
   def refresh_reactive():
-   if not self.display_options.get('hardware_visualiser',False):reactive_status.setText('Media lighting is disabled');return
+   if not self.display_options.get('hardware_visualiser',False):backend_status.setText('Media RGB backend: inactive');reactive_status.setText('Media lighting is disabled');return
    try:
     state=json.loads((Path.home()/'.config/sakura-lighting/visualiser-status.json').read_text())
-    if abs(time.time()-state['heartbeat'])<3:reactive_status.setText(state['status']);return
+    if abs(time.time()-state['heartbeat'])<3:
+     backends=state.get('backends',{})
+     names={'keyboard':'Keyboard','mouse':'Mouse','ram1':'RAM 1','ram2':'RAM 2'}
+     backend_status.setText('RGB backend: '+state.get('backend_mode','Unknown')+'\n'+'\n'.join(label+': '+backends.get(key,'Not active') for key,label in names.items()))
+     reactive_status.setText(state['status']);return
    except (OSError,ValueError,KeyError,TypeError):pass
+   backend_status.setText('RGB backend: waiting for live status')
    reactive_status.setText(self.chroma_error or 'Starting media lighting / waiting for hardware')
   reactive_timer=QTimer(dlg);reactive_timer.timeout.connect(refresh_reactive);reactive_timer.start(500);refresh_reactive()
   install_btn=QPushButton('Install / update Sakura Lighting');launch_btn=QPushButton('Open Sakura Lighting');remove_btn=QPushButton('Uninstall Sakura Lighting')

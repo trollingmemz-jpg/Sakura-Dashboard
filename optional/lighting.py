@@ -417,12 +417,12 @@ def main():
                             offsets[k]=max(0,min(100,int(cmd['brightness'])))
             except (OSError,KeyError,TypeError,ValueError):pass
             finally:claimed.unlink(missing_ok=True)
-        p=snapshot();status.setText(state['status'])
+        p=snapshot();status.setText(state['status']+'\nBackend: '+state.get('backend_mode','Idle')+'\n'+' | '.join(k+': '+v for k,v in state.get('backends',{}).items()))
         if headless:
             if chroma_data() is None:app.quit();return
             state['active']=released()
             if time.monotonic()-state.get('visualiser_published',0)>=.15:
-                save(CONFIG/'visualiser-status.json',dict(status=state['status'],heartbeat=time.time(),challenge=state.get('challenge',{})));state['visualiser_published']=time.monotonic()
+                save(CONFIG/'visualiser-status.json',dict(status=state['status'],heartbeat=time.time(),challenge=state.get('challenge',{}),backends=state.get('backends',{}),backend_mode=state.get('backend_mode','Starting')));state['visualiser_published']=time.monotonic()
         if state['active'] and released():
             payload=dict(p,heartbeat=time.time())
             if time.monotonic()-state.get('published',0)>=1:
@@ -454,7 +454,7 @@ def main():
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or native or last:disconnect()
                 if mouse_client:disconnect_mouse()
-                state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
+                state['backends']={};state['backend_mode']='Released';state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
                 continue
             p=state['profile'];errors=[]
             if previous_frame:fps=.85*fps+.15/max(.001,now-previous_frame) if fps else 1/max(.001,now-previous_frame)
@@ -624,6 +624,8 @@ def main():
                         if mouse_client:disconnect_mouse();mouse_retry=now+5
                         mouse_error=str(e);last.pop('mouse',None)
                     else:disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
+            state['backend_mode']='Sakura RGB Engine' if native_mode else 'Legacy drivers'
+            state['backends']={k:('Sakura RGB Engine' if native_mode else ('OpenRGB :6742' if mouse_device is not None else 'CKB-Next') if k=='mouse' else 'OpenRGB :6743') for k in last if p.get(k,{}).get('enabled') and (k in devices or (k=='mouse' and not native_mode))}
             state['challenge']=challenge.public_status() if challenge_enabled else {}
             state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
         challenge.cancel();disconnect();disconnect_mouse()
