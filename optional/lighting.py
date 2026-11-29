@@ -435,6 +435,7 @@ def main():
         client=None; mouse_client=None;mouse_device=None;mouse_retry=0.;mouse_error=''; devices={}; last={};retry=0
         def disconnect():
             nonlocal client,devices,native
+            write_ms.clear()
             if native is not None:
                 native.close();native=None
             if client:
@@ -447,6 +448,7 @@ def main():
                 try:mouse_client.disconnect()
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
+        write_ms={};maintenance_ms=0.
         multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic();deadline=now+(1/rate if headless else 1/30 if transitions else .12)
@@ -477,8 +479,10 @@ def main():
                     if not devices:raise RuntimeError('No supported native dashboard devices')
                 except Exception as e:disconnect();errors.append(str(e))
             if native is not None:
-                try:native.maintain()
+                started=time.monotonic()
+                try:native.maintain(poll_dpi=not headless)
                 except Exception as e:errors.append(str(e));disconnect();retry=now+5
+                maintenance_ms=.85*maintenance_ms+.15*(time.monotonic()-started)*1000
             if not native_mode and client is None and now>=retry:
                 retry=now+5
                 try:
@@ -601,7 +605,10 @@ def main():
                 try:
                     if native_mode:
                         if k not in devices:continue
+                        started=time.monotonic()
                         devices[k].write(values)
+                        elapsed=(time.monotonic()-started)*1000
+                        write_ms[k]=.85*write_ms.get(k,elapsed)+.15*elapsed
                     elif k=='mouse':
                         if mouse_device is not None:
                             from openrgb.utils import RGBColor
@@ -628,6 +635,8 @@ def main():
             state['backends']={k:('Sakura RGB Engine' if native_mode else ('OpenRGB :6742' if mouse_device is not None else 'CKB-Next') if k=='mouse' else 'OpenRGB :6743') for k in last if p.get(k,{}).get('enabled') and (k in devices or (k=='mouse' and not native_mode))}
             state['challenge']=challenge.public_status() if challenge_enabled else {}
             state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
+            if native_mode:
+                state['status']+=' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'
         challenge.cancel();disconnect();disconnect_mouse()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     def close():

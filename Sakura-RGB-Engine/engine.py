@@ -277,7 +277,7 @@ class Engine:
                 self.mouse_restore_attempts.pop(key,None)
         if self.mouse_restore:self.resume_at=time.monotonic()+2.0
 
-    def maintain(self):
+    def maintain(self, poll_dpi=True):
         # Desired frame survives a failed transport session.
         with self.lock:
             self.restore_mice()
@@ -287,7 +287,7 @@ class Engine:
                 if device is None:
                     raise OSError('Keyboard disconnected; rescan hardware')
                 self.keyboard_zones(device,zones)
-            self.maintain_dpi_feedback()
+            if poll_dpi:self.maintain_dpi_feedback()
             self.maintain_g413()
 
     def maintain_g413(self):
