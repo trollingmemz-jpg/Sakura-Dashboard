@@ -8,16 +8,46 @@ SYNC=HOME/'.config/sakura-game-sync/dashboard-rgb.json'
 CHROMA=SYNC.with_name('dashboard-chroma.json')
 ENTRY=ROOT/'lighting.py'
 DESKTOP=HOME/'.local/share/applications/sakura-lighting.desktop'
+def native_engine_path():
+    candidates=(Path(__file__).resolve().parent.parent/'Sakura-RGB-Engine'/'engine.py', ROOT/'native_engine.py')
+    return next((p for p in candidates if p.is_file()),None)
+
+def load_native():
+    import importlib.util
+    path=native_engine_path()
+    if path is None:raise RuntimeError('Native engine not installed')
+    spec=importlib.util.spec_from_file_location('sakura_native_engine',path)
+    module=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=module
+    spec.loader.exec_module(module)
+    return module.Engine()
+
+class NativeDevice:
+    def __init__(self,engine,device,count):
+        from types import SimpleNamespace
+        self.engine,self.device=engine,device
+        self.name=device.name
+        self.leds=list(range(count))
+        self.metadata=SimpleNamespace(serial=device.identifier)
+    def write(self,values):
+        if self.device.kind=='RAM RGB':self.engine.ram_zones(self.device,values)
+        elif self.engine.keyboard_path(self.device) is not None:self.engine.keyboard_zones(self.device,values)
+        else:self.engine.set_color(self.device,values[0])
+
 def install():
     ROOT.mkdir(parents=True,exist_ok=True)
     if Path(__file__).resolve()!=ENTRY.resolve():
         tmp=ENTRY.with_suffix('.tmp'); shutil.copyfile(__file__,tmp); tmp.replace(ENTRY)
+    source=Path(__file__).resolve().parent.parent/'Sakura-RGB-Engine'/'engine.py'
+    if source.is_file():
+        tmp=ROOT/'native_engine.tmp';shutil.copyfile(source,tmp);tmp.replace(ROOT/'native_engine.py')
     DESKTOP.parent.mkdir(parents=True,exist_ok=True)
     def quote(s): return '"'+str(s).replace('\\','\\\\').replace('"','\\"').replace('$','\\$').replace('`','\\`').replace('%','%%')+'"'
     DESKTOP.write_text('[Desktop Entry]\nType=Application\nName=Sakura Lighting\nExec='+quote(sys.executable)+' '+quote(ENTRY)+'\nIcon=preferences-desktop-color\nCategories=Settings;Utility;\nTerminal=false\n')
 def uninstall():
     DESKTOP.unlink(missing_ok=True)
     ENTRY.unlink(missing_ok=True)
+    (ROOT/'native_engine.py').unlink(missing_ok=True)
 def read(path,default):
     try: return json.loads(path.read_text())
     except (OSError,ValueError): return default
@@ -202,6 +232,7 @@ def visor_frame(old,new,progress,brightness,direction=1,positions=None):
 # SDK LEDData.value is the physical key ID (OpenLinkHub k55core.go).
 ZONE_IDS=[[1,23,24,44,65,81,98],[2,3,25,26,45,46,66,67,82,83,99,100],[4,5,27,28,47,48,49,68,69,70,84,85,101],[6,7,29,30,50,51,71,72,86,87,102],[8,9,31,32,33,52,53,73,74,88,89,103],[10,11,34,35,54,55,75,76,90,91,104,105],[12,13,36,56,57,77,92,106,107],[14,15,16,37,38,39,58,59,60,93,108,109,110],[40,41,61,62,78,79,94,95,111],[42,43,63,64,80,96,97,112]]
 def challenge_zones(device):
+    if isinstance(device,NativeDevice):return [[i] for i in range(10)] if len(device.leds)==10 else None
     if 'k55' not in device.name.lower() or 'core' not in device.name.lower():return None
     try:ids=[int(x.value) for x in device.data.leds]
     except (AttributeError,TypeError,ValueError):return None
@@ -365,7 +396,8 @@ def main():
         return p
     def begin():
         if not released(): QMessageBox.warning(win,'Release Game Sync','Set Dashboard lighting mode to Off and save first.');return
-        try: import openrgb
+        try:
+            if native_engine_path() is None or os.environ.get('SAKURA_RGB_BACKEND')=='legacy':import openrgb
         except ImportError: QMessageBox.warning(win,'Missing dependency','Install openrgb-python in the Python environment used to launch Sakura Lighting.');return
         save(CONFIG/'profile.json',snapshot());state['active']=True;start.setEnabled(False);stop.setEnabled(True)
     def end():
@@ -399,9 +431,12 @@ def main():
         if not state['active'] and not start.isEnabled(): end()
     timer=QTimer(win);timer.timeout.connect(tick);timer.start(150)
     def worker():
+        native=None; native_mode=native_engine_path() is not None and os.environ.get('SAKURA_RGB_BACKEND')!='legacy'
         client=None; mouse_client=None;mouse_device=None;mouse_retry=0.;mouse_error=''; devices={}; last={};retry=0
         def disconnect():
-            nonlocal client,devices
+            nonlocal client,devices,native
+            if native is not None:
+                native.close();native=None
             if client:
                 try: client.disconnect()
                 except Exception: pass
@@ -417,7 +452,7 @@ def main():
             now=time.monotonic();deadline=now+(1/rate if headless else 1/30 if transitions else .12)
             if not state['active'] or not released():
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
-                if client or last:disconnect()
+                if client or native or last:disconnect()
                 if mouse_client:disconnect_mouse()
                 state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
                 continue
@@ -427,7 +462,24 @@ def main():
             target=p.get('locked_brightness',15)/100 if state['locked'] and p.get('dim_on_lock',True) else 1.0
             step=.035 if headless else .12
             multiplier += max(-step,min(step,target-multiplier))
-            if client is None and now>=retry:
+            if native_mode and native is None and now>=retry:
+                retry=now+5
+                try:
+                    native=load_native()
+                    result=native.initialise()
+                    if result['status']!='ready':raise RuntimeError('Native engine: '+result['status']+'; '+ '; '.join(native.notes))
+                    ram=[]
+                    for d in result['devices']:
+                        if native.keyboard_path(d) is not None:devices['keyboard']=NativeDevice(native,d,10)
+                        elif native.harpoon_path(d) is not None:devices['mouse']=NativeDevice(native,d,1)
+                        elif d.kind=='RAM RGB':ram.append(d)
+                    for i,d in enumerate(sorted(ram,key=lambda d:d.identifier)[:2]):devices['ram'+str(i+1)]=NativeDevice(native,d,10)
+                    if not devices:raise RuntimeError('No supported native dashboard devices')
+                except Exception as e:disconnect();errors.append(str(e))
+            if native is not None:
+                try:native.maintain()
+                except Exception as e:errors.append(str(e));disconnect();retry=now+5
+            if not native_mode and client is None and now>=retry:
                 retry=now+5
                 try:
                     from openrgb import OpenRGBClient
@@ -437,7 +489,7 @@ def main():
                     if ks:devices['keyboard']=ks[0]
                     for i,d in enumerate(rs[:2]):devices['ram'+str(i+1)]=d
                 except Exception as e:disconnect();errors.append(str(e))
-            if p.get('mouse',{}).get('enabled') and mouse_device is None and now>=mouse_retry:
+            if not native_mode and p.get('mouse',{}).get('enabled') and mouse_device is None and now>=mouse_retry:
                 mouse_retry=now+5
                 try:
                     from openrgb import OpenRGBClient
@@ -547,7 +599,10 @@ def main():
                 signature=tuple(values)
                 if last.get(k)==signature and not (k=='keyboard' and cal_zone is not None and (read(CONFIG/'visor-calibration-status.json',{}).get('token'),read(CONFIG/'visor-calibration-status.json',{}).get('zone'))!=(calibration['token'],cal_zone)):continue
                 try:
-                    if k=='mouse':
+                    if native_mode:
+                        if k not in devices:continue
+                        devices[k].write(values)
+                    elif k=='mouse':
                         if mouse_device is not None:
                             from openrgb.utils import RGBColor
                             mouse_device.set_colors([RGBColor(*values[0]) for _ in mouse_device.leds],fast=True)
@@ -563,12 +618,14 @@ def main():
                         save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,keyboard=devices[k].name,serial=str(getattr(devices[k].metadata,'serial',''))))
                 except Exception as e:
                     errors.append(k+': '+str(e))
-                    if k=='mouse':
+                    if native_mode:
+                        disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
+                    elif k=='mouse':
                         if mouse_client:disconnect_mouse();mouse_retry=now+5
                         mouse_error=str(e);last.pop('mouse',None)
                     else:disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
             state['challenge']=challenge.public_status() if challenge_enabled else {}
-            state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or 'no SDK devices')+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
+            state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
         challenge.cancel();disconnect();disconnect_mouse()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     def close():
