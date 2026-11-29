@@ -1,0 +1,39 @@
+name: Linux Flatpak beta
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/flatpak-beta.yml'
+      - 'packaging/flatpak/**'
+      - '**.py'
+      - 'sounds/**'
+      - 'browser-connector/**'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: flatpak-beta-${{ github.ref }}
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Flatpak SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak xvfb xauth
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
+      - name: Build standalone bundle
+        run: bash packaging/flatpak/build.sh "$RUNNER_TEMP/sakura-flatpak"
+      - name: Install and launch bundle
+        run: dbus-run-session -- xvfb-run -a bash packaging/flatpak/smoke-test.sh "$RUNNER_TEMP/sakura-flatpak/Sakura-Dashboard-x86_64.flatpak"
+      - name: Publish beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "flatpak-beta-${{ github.run_id }}-${{ github.run_attempt }}" \
+            "$RUNNER_TEMP/sakura-flatpak/Sakura-Dashboard-x86_64.flatpak" \
+            --target "$GITHUB_SHA" --title "Sakura Dashboard Flatpak Beta" --prerelease \
+            --notes "x86-64 Flatpak for desktop mode on SteamOS and Bazzite. See the README for installation and sandbox limitations."

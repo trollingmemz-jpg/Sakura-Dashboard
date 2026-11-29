@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+export SAKURA_HOST_HOME="$HOME"
+export HOME="$XDG_DATA_HOME/sakura-home"
+export PYTHONPATH=/app/lib/python3.13/site-packages
+export LD_LIBRARY_PATH="/app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export BROWSER=xdg-open
+mkdir -p "$HOME"
+exec /usr/bin/python3 /app/share/sakura/dashboard.py "$@"

@@ -70,7 +70,7 @@ class Dashboard(QWidget):
  def room_worker(self):
   def request(payload):
    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-    client.settimeout(15);client.connect(str(Path.home()/'.local/run/lightctl/lightctl.sock'))
+    client.settimeout(15);client.connect(str(Path(os.environ.get('SAKURA_HOST_HOME', str(Path.home())))/'.local/run/lightctl/lightctl.sock'))
     client.sendall(json.dumps(payload).encode());reply=json.loads(client.recv(65536).decode())
    if not reply.get('ok'):raise RuntimeError(str(reply.get('error','Lightctl rejected command')))
   active=False
@@ -158,6 +158,9 @@ class Dashboard(QWidget):
   if self.sync_status or self.sync_started:return
   root=Path.home()/'.local/share/sakura-game-sync'
   python=root/'venv/bin/python'; entry=root/'app.py'
+  if os.environ.get('FLATPAK_ID'):
+   root=Path(__file__).resolve().parent/'game-sync'
+   python=Path(sys.executable);entry=root/'app.py'
   if not python.is_file() or not entry.is_file():
    self.sync_error='Game Sync installation not found';return
   try:
@@ -283,7 +286,12 @@ class Dashboard(QWidget):
    for app,title,body,stamp in self.notifications.history:
     label=QLabel(time.strftime('%H:%M',time.localtime(stamp))+'  ·  '+app+'\n'+title+'\n'+body);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);items.addWidget(label)
    panel.exec()
-  for label,fn in [('Notifications',history),('Restart Game Sync',restart),('Check for updates and relaunch',relaunch),('View update log',logs),('Copy diagnostics',lambda:QApplication.clipboard().setText(info.text()+'\n'+log.text())),('Exit Sakura',lambda:(dlg.accept(),self.close()))]:
+  actions=[('Notifications',history),('Restart Game Sync',restart)]
+  if os.environ.get('FLATPAK_ID'):
+   actions.append(('Flatpak updates',lambda:log.setText('Download and install the latest Sakura beta Flatpak bundle to update.')))
+  else:actions.extend([('Check for updates and relaunch',relaunch),('View update log',logs)])
+  actions.extend([('Copy diagnostics',lambda:QApplication.clipboard().setText(info.text()+'\n'+log.text())),('Exit Sakura',lambda:(dlg.accept(),self.close()))])
+  for label,fn in actions:
    button=QPushButton(label);button.clicked.connect(fn);layout.addWidget(button)
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(1000);update();dlg.exec();timer.stop()
  def open_account(self):

@@ -4,6 +4,7 @@ import ipaddress
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 from PySide6.QtCore import QObject,QProcess,QTimer,Qt
@@ -21,6 +22,19 @@ def network():
             return any(ip in ipaddress.IPv4Network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
         except (ValueError,TypeError):
             return False
+    if not shutil.which('ip') and os.environ.get('FLATPAK_ID'):
+        import psutil
+        # UDP connect selects the default interface without sending a packet.
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+            probe.connect(('192.0.2.1',9))
+            host=probe.getsockname()[0]
+        if private(host):
+            for addresses in psutil.net_if_addrs().values():
+                if any(a.family==socket.AF_INET and a.address==host for a in addresses):
+                    for address in addresses:
+                        if address.family==psutil.AF_LINK and re.fullmatch(r'(?i)([0-9a-f]{2}:){5}[0-9a-f]{2}',address.address):
+                            return host,address.address
+        raise RuntimeError('No private LAN address found on a default-route interface. Connect Ethernet or Wi-Fi.')
     routes=json.loads(subprocess.check_output(['ip','-j','-4','route','show','default'],text=True,timeout=2))
     for route in sorted(routes,key=lambda r:r.get('metric',0)):
         dev=route.get('dev')

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Sakura Dashboard
+Exec=sakura-dashboard
+Terminal=false
+Categories=AudioVideo;Utility;
