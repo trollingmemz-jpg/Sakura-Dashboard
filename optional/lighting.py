@@ -34,6 +34,44 @@ class NativeDevice:
         elif self.engine.keyboard_path(self.device) is not None:self.engine.keyboard_zones(self.device,values)
         else:self.engine.set_color(self.device,values[0])
 
+class NativeOutput:
+    """Latest-frame mailbox for one transport; both DIMMs share one worker."""
+    def __init__(self,engine,devices):
+        self.engine,self.devices=engine,devices
+        self.cv=threading.Condition();self.pending={};self.closed=False
+        self.stats={};self.error=None;self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
+    def submit(self,key,values,calibration=None):
+        with self.cv:
+            if not self.closed:
+                self.pending[key]=(tuple(values),calibration);self.cv.notify()
+    def discard(self,key):
+        with self.cv:self.pending.pop(key,None)
+    def snapshot(self):
+        with self.cv:return dict(self.stats),self.error
+    def stop(self):
+        with self.cv:self.closed=True;self.pending.clear();self.cv.notify_all()
+    def run(self):
+        try:
+            while True:
+                with self.cv:
+                    if not self.pending and not self.closed:self.cv.wait(.05)
+                    if self.closed:return
+                    batch=self.pending;self.pending={}
+                for key,(values,calibration) in batch.items():
+                    with self.cv:
+                        if self.closed:return
+                    start=time.monotonic()
+                    self.devices[key].write(values)
+                    end=time.monotonic();ms=(end-start)*1000
+                    with self.cv:
+                        old=self.stats.get(key)
+                        self.stats[key]=(ms if old is None else .85*old[0]+.15*ms,end,0 if old is None else .85*old[2]+.15/max(.001,end-old[1]))
+                    if calibration is not None:save(CONFIG/'visor-calibration-status.json',calibration)
+                self.engine.maintain(poll_dpi=False)
+        except Exception as exc:
+            with self.cv:self.error=str(exc);self.closed=True;self.pending.clear()
+        finally:self.engine.close()
+
 def install():
     ROOT.mkdir(parents=True,exist_ok=True)
     if Path(__file__).resolve()!=ENTRY.resolve():
@@ -432,11 +470,16 @@ def main():
     timer=QTimer(win);timer.timeout.connect(tick);timer.start(150)
     def worker():
         native=None; native_mode=native_engine_path() is not None and os.environ.get('SAKURA_RGB_BACKEND')!='legacy'
+        outputs={}; groups=[]; retired=[]
         client=None; mouse_client=None;mouse_device=None;mouse_retry=0.;mouse_error=''; devices={}; last={};retry=0
         def disconnect():
             nonlocal client,devices,native
             write_ms.clear()
-            if native is not None:
+            if groups:
+                for group in groups:group.stop()
+                retired.extend(groups);groups.clear();outputs.clear()
+                native=None
+            elif native is not None:
                 native.close();native=None
             if client:
                 try: client.disconnect()
@@ -464,7 +507,8 @@ def main():
             target=p.get('locked_brightness',15)/100 if state['locked'] and p.get('dim_on_lock',True) else 1.0
             step=.035 if headless else .12
             multiplier += max(-step,min(step,target-multiplier))
-            if native_mode and native is None and now>=retry:
+            retired[:]=[g for g in retired if g.thread.is_alive()]
+            if native_mode and native is None and not retired and now>=retry:
                 retry=now+5
                 try:
                     native=load_native()
@@ -477,8 +521,26 @@ def main():
                         elif d.kind=='RAM RGB':ram.append(d)
                     for i,d in enumerate(sorted(ram,key=lambda d:d.identifier)[:2]):devices['ram'+str(i+1)]=NativeDevice(native,d,10)
                     if not devices:raise RuntimeError('No supported native dashboard devices')
+                    if headless:
+                        for keys in (('keyboard',),('mouse',),('ram1','ram2')):
+                            subset={k:devices[k] for k in keys if k in devices}
+                            if not subset:continue
+                            engine=native if 'keyboard' in subset else type(native)(native.led_root)
+                            if engine is not native:
+                                engine.devices=[d.device for d in subset.values()]
+                                engine.ram_devices={d.device.identifier:native.ram_devices[d.device.identifier] for d in subset.values() if d.device.kind=='RAM RGB'}
+                                for d in subset.values():d.engine=engine
+                            group=NativeOutput(engine,subset);groups.append(group)
+                            for k in subset:outputs[k]=group
+                        if 'keyboard' not in devices:native.close()
                 except Exception as e:disconnect();errors.append(str(e))
-            if native is not None:
+            actual_stats={}
+            for group in groups:
+                stats,error=group.snapshot();actual_stats.update(stats)
+                if error:errors.append('Native transport: '+error)
+            if groups and errors:
+                disconnect();retry=now+5;actual_stats={}
+            if native is not None and not groups:
                 started=time.monotonic()
                 try:native.maintain(poll_dpi=not headless)
                 except Exception as e:errors.append(str(e));disconnect();retry=now+5
@@ -571,7 +633,9 @@ def main():
                 else:challenge.seen=meta['command_at']
             for k in rows:
                 if headless and k.startswith('ram') and now-last_write.get(k,-100)<1/30:continue
-                if not p.get(k,{}).get('enabled'):continue
+                if not p.get(k,{}).get('enabled'):
+                    if k in outputs:outputs[k].discard(k);last.pop(k,None)
+                    continue
                 h=p[k]['color'];manual=tuple(int(h[i:i+2],16) for i in (1,3,5));target_color=chroma[0] if chroma is not None else manual
                 use_visor=(meta.get('visor',True) if chroma is not None else p.get('visor',True)) and p['mode'] not in ('Blackout','Rainbow') and effect_name not in ('Centre ripple','Custom path','Canvas ripple')
                 old_target=targets.get(k);targets[k]=target_color
@@ -605,6 +669,11 @@ def main():
                 try:
                     if native_mode:
                         if k not in devices:continue
+                        if k in outputs:
+                            ack=dict(token=calibration['token'],zone=cal_zone,keyboard=devices[k].name,serial=str(getattr(devices[k].metadata,'serial',''))) if k=='keyboard' and cal_zone is not None else None
+                            outputs[k].submit(k,values,ack)
+                            last[k]=signature;last_write[k]=now
+                            continue
                         started=time.monotonic()
                         devices[k].write(values)
                         elapsed=(time.monotonic()-started)*1000
@@ -631,13 +700,16 @@ def main():
                         if mouse_client:disconnect_mouse();mouse_retry=now+5
                         mouse_error=str(e);last.pop('mouse',None)
                     else:disconnect();transitions.clear();targets.clear();challenge.cancel();retry=now+5
+            if groups:
+                write_ms={k:v[0] for k,v in actual_stats.items()}
             state['backend_mode']='Sakura RGB Engine' if native_mode else 'Legacy drivers'
-            state['backends']={k:('Sakura RGB Engine' if native_mode else ('OpenRGB :6742' if mouse_device is not None else 'CKB-Next') if k=='mouse' else 'OpenRGB :6743') for k in last if p.get(k,{}).get('enabled') and (k in devices or (k=='mouse' and not native_mode))}
+            state['backends']={k:('Sakura RGB Engine' if native_mode else ('OpenRGB :6742' if mouse_device is not None else 'CKB-Next') if k=='mouse' else 'OpenRGB :6743') for k in last if (not groups or k in actual_stats) and p.get(k,{}).get('enabled') and (k in devices or (k=='mouse' and not native_mode))}
             state['challenge']=challenge.public_status() if challenge_enabled else {}
             state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
             if native_mode:
-                state['status']+=' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'
+                state['status']+=' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'+(' | Device FPS: '+', '.join(k+' '+format(v[2],'.0f') for k,v in actual_stats.items()) if groups else '')
         challenge.cancel();disconnect();disconnect_mouse()
+        for group in retired:group.thread.join()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     def close():
         halt.set();state['active']=False;mobile_status.unlink(missing_ok=True)
@@ -648,7 +720,7 @@ def main():
     app.aboutToQuit.connect(close)
     if headless:snapshot();state['active']=released();app.setQuitOnLastWindowClosed(False)
     else:win.show()
-    app.exec();thread.join(.5)
+    app.exec();thread.join()
 if __name__=='__main__':
     if '--install' in sys.argv:install()
     elif '--uninstall' in sys.argv:uninstall()
