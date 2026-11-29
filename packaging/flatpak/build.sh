@@ -11,6 +11,8 @@ git clone --no-checkout https://github.com/trollingmemz-jpg/Sakura-Game-Sync.git
 git -C game-sync checkout --detach df497eb668bc452d3fa4e6e997d57afe705c612c
 git clone --no-checkout https://github.com/altdesktop/playerctl.git playerctl
 git -C playerctl checkout --detach e5304e9dc9a0c0c32b3689c3f141cf266d27f59c
+git clone --depth 1 --branch krb5-1.22.1-final https://github.com/krb5/krb5.git krb5
+test "$(git -C krb5 rev-parse HEAD)" = 4272fb71b130e50185a7711769a6296a4e562a5d
 cp "$root/packaging/flatpak/requirements.txt" requirements.txt
 mkdir -p deps
 flatpak run --share=network --filesystem="$work" --command=sh org.freedesktop.Sdk//$runtime -c '
@@ -27,6 +29,19 @@ flatpak build --filesystem="$work" app sh -euc '
     $pip install --ignore-installed --no-index --find-links=deps --no-build-isolation --no-deps --prefix=/app --require-hashes -r requirements.txt
     meson setup playerctl-build playerctl --prefix=/app --libdir=lib -Dgtk-doc=false -Dintrospection=false
     meson install -C playerctl-build
+    # PySide6 QtNetwork links GSSAPI, which is absent from the runtime.
+    cd krb5/src
+    autoreconf -fi
+    ./configure --prefix=/app --libdir=/app/lib --disable-static --disable-nls
+    make -j"$(nproc)"
+    make -C lib install
+    install -Dm644 ../NOTICE /app/share/licenses/krb5/NOTICE
+    # Sakura uses Qt Widgets and the desktop browser, so omit embedded Chromium.
+    qt=/app/lib/python3.13/site-packages/PySide6
+    rm -rf "$qt"/QtWebEngine* "$qt"/Qt/lib/libQt6WebEngine* \
+        "$qt"/Qt/libexec/QtWebEngineProcess "$qt"/Qt/qml/QtWebEngine \
+        "$qt"/Qt/plugins/webview "$qt"/Qt/resources/qtwebengine* \
+        "$qt"/Qt/translations/qtwebengine*
 ' sh "$work"
 install -d app/files/share/sakura app/files/bin app/files/share/applications
 git -C "$root" archive HEAD -- '*.py' browser-connector sounds optional Sakura-RGB-Engine | tar -x -C app/files/share/sakura
@@ -39,7 +54,7 @@ flatpak build-finish app --command=sakura-dashboard \
     --share=ipc --share=network --socket=wayland --socket=fallback-x11 \
     --socket=pulseaudio --device=dri \
     --talk-name='org.mpris.MediaPlayer2.*' \
-    --talk-name=org.kde.KWin --talk-name=org.kde.StatusNotifierWatcher
+    --talk-name=org.kde.StatusNotifierWatcher
 flatpak build-export repo app "$branch"
 flatpak build-bundle --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo \
     repo Sakura-Dashboard-x86_64.flatpak "$id" "$branch"

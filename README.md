@@ -29,8 +29,8 @@ the Flatpak to avoid conflicts over local ports.
 - For mobile pairing, scan the QR code while both devices are on the same private
   network. Automatic mDNS discovery and host suspend are unavailable in this bundle.
 - Game Sync is bundled, but the sandbox cannot scan host game processes. Keep the
-  desktop session open for window integration and approve any screen-sharing prompt
-  if using Game Sync capture. Desktop-wide notification mirroring and MPRIS traffic
+  desktop session open and approve any screen-sharing prompt if using Game Sync
+  capture. KWin-based same-monitor auto-hide is unavailable in the sandbox. Desktop-wide notification mirroring and MPRIS traffic
   monitoring are limited by D-Bus filtering.
 - RGB devices reachable through a running local OpenRGB SDK server can be configured
   in Game Sync. Direct HID, I²C, keyboard input devices and host lighting sockets are

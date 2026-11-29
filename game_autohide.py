@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Slot
@@ -25,7 +26,7 @@ class AutoHide(QObject):
   super().__init__(window);self.window=window;self.hidden=False;self.monitor=None;self.misses=0
   self.timer=QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(900)
   self.windows=[];self.ready=False;self.script=None
-  self.setup_kwin()
+  if not os.environ.get('FLATPAK_ID'):self.setup_kwin()
   QApplication.instance().aboutToQuit.connect(self.cleanup)
  def restore(self):
   if self.hidden:

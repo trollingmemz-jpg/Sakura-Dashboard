@@ -6,7 +6,7 @@ flatpak run --branch=beta --command=sh "$id" -euc '
     export PYTHONPATH=/app/lib/python3.13/site-packages
     LD_LIBRARY_PATH=/app/lib playerctl --version
     command -v pactl parec openssl
-    python3 -c "import cv2, numpy, openrgb, psutil, qrcode, smbus2; from PIL import Image; from PySide6 import QtMultimedia, QtWebSockets; import gi; gi.require_version(\"Gst\", \"1.0\"); from gi.repository import Gst; Gst.init(None); assert Gst.ElementFactory.find(\"pipewiresrc\")"
+    python3 -c "import cv2, discord, numpy, openrgb, psutil, qrcode, smbus2; from PIL import Image; from PySide6 import QtMultimedia, QtWebSockets; import gi; gi.require_version(\"Gst\", \"1.0\"); from gi.repository import Gst; Gst.init(None); assert Gst.ElementFactory.find(\"pipewiresrc\")"
     # Isolate smoke-test state from any existing tester installation.
     export XDG_DATA_HOME="$(mktemp -d)"
     export XDG_CONFIG_HOME="$XDG_DATA_HOME/config"
