@@ -12,7 +12,8 @@ def main():
   from winrt.windows.ui.notifications.management import UserNotificationListener
   import windows_mobile,qrcode,cryptography
   from pycaw.pycaw import AudioUtilities
-  import source_volume
+  import source_volume, support_panel
+  from PySide6.QtWebSockets import QWebSocket
   from PySide6.QtWidgets import QApplication,QWidget
   from windows_theme import apply_theme
   from inline_panel import InlinePanel,PanelSurface

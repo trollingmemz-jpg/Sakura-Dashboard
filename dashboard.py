@@ -13,6 +13,7 @@ from live_lyrics import LyricsWindow, paint_lyrics
 from spotify_connect import Connect
 from inline_panel import InlinePanel
 from sakura_sounds import SakuraSounds
+from support_panel import support_panel, SupportReplyMonitor
 from source_volume import add_volume
 from discord_connection import DiscordConnection
 from feature_panels import read_profiles,profiles_panel,discord_panel
@@ -54,6 +55,7 @@ class Dashboard(QWidget):
   self.game_autohide=AutoHide(self)
   self.tray=None;self.tray_hidden=False;self.tray_lyrics=False
   self.settings_hit=QRectF();self.editor=LayoutEditor(self);self.notifications=Notifications(self);self.notifications.enabled=False
+  self.support_reply_monitor=SupportReplyMonitor(self)
   self.profile_timer=QTimer(self);self.profile_timer.timeout.connect(self.refresh_profile);self.profile_timer.start(1000);self.refresh_profile()
   self.update_check_timer=QTimer(self);self.update_check_timer.timeout.connect(self.updater.check);self.update_check_timer.start(1800000)
   if not self.display_options.get('welcome_seen'):QTimer.singleShot(600,self.welcome)
@@ -312,13 +314,14 @@ class Dashboard(QWidget):
    for app,title,body,stamp in self.notifications.history:
     label=QLabel(time.strftime('%H:%M',time.localtime(stamp))+'  ·  '+app+'\n'+title+'\n'+body);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);items.addWidget(label)
    panel.exec();timer.stop()
-  for label,fn in [('Pair phone / show pairing QR',lambda:dlg.done(6)),('Notifications',history),('Restart Game Sync',restart),('Relaunch Sakura',relaunch),('Updates',lambda:dlg.done(3)),('Getting started',lambda:dlg.done(4)),('View update log',logs),('Help & Diagnostics',lambda:dlg.done(5)),('Exit Sakura',lambda:(dlg.accept(),self.close()))]:
+  for label,fn in [('Pair phone / show pairing QR',lambda:dlg.done(6)),('Notifications',history),('Restart Game Sync',restart),('Relaunch Sakura',relaunch),('Updates',lambda:dlg.done(3)),('Getting started',lambda:dlg.done(4)),('View update log',logs),('Help & Diagnostics',lambda:dlg.done(5)),('Sakura Support',lambda:dlg.done(7)),('Exit Sakura',lambda:(dlg.accept(),self.close()))]:
    button=QPushButton(label);button.clicked.connect(fn);layout.addWidget(button)
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(1000);update();result=dlg.exec();timer.stop()
   if result==3:self.open_updates()
   elif result==4:self.welcome()
   elif result==5:self.open_diagnostics()
   elif result==6:self.mobile.show_pairing()
+  elif result==7:support_panel(self)
  def open_account(self):
   dlg=InlinePanel(self);dlg.setWindowTitle('Spotify account');layout=QFormLayout(dlg)
   client=QLineEdit(str(self.connect.read('settings.json').get('client','')));layout.addRow('Spotify client ID',client)
@@ -545,7 +548,7 @@ class Dashboard(QWidget):
   self.hide();self.sounds.shutdown()
   QApplication.instance().setQuitOnLastWindowClosed(True)
   if self.tray:self.tray.hide()
-  self.poll_stop.set();self.notifications.close()
+  self.poll_stop.set();self.support_reply_monitor.close();self.notifications.close()
   if getattr(self,'lyrics_window',None):self.lyrics_window.close()
   self.discord.disconnect();self.connect.closed=True;self.win_audio.closed=True;self.media.closed=True
   if self.sync_status:
