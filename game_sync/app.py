@@ -173,8 +173,8 @@ class Window(QMainWindow):
   try:
    raw=load('dashboard-rgb.json',{})
    profile={}
-   if isinstance(raw,dict) and raw.get('mode') in ('auto','manual','off'):
-    profile['mode']=raw['mode']
+   if isinstance(raw,dict) and raw.get('mode') in ('auto','manual','off','chroma'):
+    profile['mode']=raw['mode'];profile['native_hid']=raw.get('native_hid') is True
     profile['brightness']=max(0,min(100,int(raw.get('brightness',100))))
     for key in ('idle','scanning','combat','manual'):
      color=raw.get(key)

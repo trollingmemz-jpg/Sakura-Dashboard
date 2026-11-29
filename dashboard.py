@@ -45,7 +45,7 @@ class Dashboard(QWidget):
   self.capture.readyReadStandardError.connect(self.audio_error)
   self.audio_timer = QTimer(self)
   self.audio_timer.timeout.connect(self.update_spectrum)
-  self.audio_timer.start(50)
+  self.audio_timer.start(17)
   self.timer = QTimer(self)
   self.timer.timeout.connect(self.update)
   self.timer.start(16)
@@ -472,8 +472,8 @@ class Dashboard(QWidget):
   if index==0:
    for tab_index in range(1,tabs.count()):tabs.setTabVisible(tab_index,False)
   tabs.setCurrentIndex(index)
-  mode=QComboBox();mode.addItems(['Automatic game effects','Manual static colour','Off (release control)'])
-  mode.setCurrentIndex({'auto':0,'manual':1,'off':2}.get(profile.get('mode'),0 if legacy.get('rgb_enabled',False) else 2));form.addRow('Lighting mode',mode)
+  mode=QComboBox();mode.addItems(['Automatic game effects','Manual static colour','Off (release control)','Chroma — audio reactive'])
+  mode.setCurrentIndex({'auto':0,'manual':1,'off':2,'chroma':3}.get(profile.get('mode'),0 if legacy.get('rgb_enabled',False) else 2));form.addRow('Lighting mode',mode)
   brightness=QSlider(Qt.Orientation.Horizontal);brightness.setRange(0,100);brightness.setValue(int(profile.get('brightness',100)));level=QLabel(str(brightness.value())+'%');brightness.valueChanged.connect(lambda v:level.setText(str(v)+'%'));form.addRow('Brightness',brightness);form.addRow('',level)
   colors={}
   for key,label,default in [('idle','Desktop',(244,120,215)),('scanning','Normal gameplay',(179,108,255)),('combat','Combat pulse',(240,24,134)),('manual','Manual colour',(244,120,215))]:
@@ -495,6 +495,8 @@ class Dashboard(QWidget):
   checks={}
   for key,label in [('keyboard','Keyboard'),('ram','Both RAM sticks'),('mouse','Harpoon mouse')]:
    box=QCheckBox(label);box.setChecked(bool(profile.get(key,legacy.get('rgb_'+key,True))));checks[key]=box;layout.addWidget(box)
+  native_hid=QCheckBox('Use native HID for K55 CORE and wired Harpoon (beta)');native_hid.setChecked(bool(profile.get('native_hid',False)));layout.addWidget(native_hid)
+  native_hint=QLabel('Close iCUE and disable these devices in OpenRGB before enabling native HID. RAM and other devices use OpenRGB.');native_hint.setWordWrap(True);layout.addWidget(native_hint)
   hint=QLabel('Automatic mode follows game detection. Manual mode overrides game lighting only. Brightness 0 turns selected LEDs black; Off releases control.');hint.setWordWrap(True);layout.addWidget(hint)
   buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);outer.addWidget(buttons)
   result=dlg.exec()
@@ -502,7 +504,7 @@ class Dashboard(QWidget):
   if result==3:self.open_profiles();return
   if result==4:self.editor.toggle();return
   if result!=QDialog.DialogCode.Accepted:return
-  data=dict(mode=('auto','manual','off')[mode.currentIndex()],brightness=brightness.value())
+  data=dict(mode=('auto','manual','off','chroma')[mode.currentIndex()],brightness=brightness.value(),native_hid=native_hid.isChecked())
   data.update({k:[v.red(),v.green(),v.blue()] for k,v in colors.items()});data.update({k:v.isChecked() for k,v in checks.items()})
   try:
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
@@ -518,17 +520,24 @@ class Dashboard(QWidget):
   try:v=json.loads((self.sync_root/'dashboard-display.json').read_text())
   except (OSError,ValueError):v={}
   self.display_options=v if isinstance(v,dict) else {}
+  try:self.chroma_enabled=json.loads((self.sync_root/'dashboard-rgb.json').read_text()).get('mode')=='chroma'
+  except (OSError,ValueError,AttributeError):self.chroma_enabled=False
+  self.chroma_last=0.
   self.timer.setInterval(33 if self.display_options.get('fps')==30 else 16)
  def audio(self):pass
  def audio_error(self):pass
  def update_spectrum(self):
   self.win_audio.target=str(self.display_options.get('audio_output','') or '')
-  self.win_audio.enabled=bool(self.display_options.get('visualiser',False))
+  self.win_audio.enabled=bool(self.display_options.get('visualiser',False) or self.chroma_enabled)
   if self.audio_generation!=self.win_audio.generation:
    self.audio_generation=self.win_audio.generation;self.spectrum.reset()
   if not self.win_audio.enabled:
    self.spectrum.reset();self.bars=[0]*80;self.audio_status='System audio visualiser disabled';return
   self.spectrum.feed(self.win_audio.read());self.bars=self.spectrum.tick();self.audio_status=self.win_audio.status
+  if self.chroma_enabled and time.monotonic()-self.chroma_last>=.030:
+   self.chroma_last=time.monotonic()
+   try:self.write_setting('dashboard-chroma.json',dict(enabled=True,heartbeat=time.time(),color=list(self.theme_target().getRgb()[:3]),bars=[float(v) for v in self.bars],rate=self.display_options.get('fps',60)))
+   except OSError:pass
 
  def closeEvent(self, event):
   if getattr(self,'_closing_sakura',False):event.ignore();return

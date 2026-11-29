@@ -19,3 +19,5 @@ qrcode[pil]>=8,<9
 cryptography>=43
 
 pycaw>=20240210
+
+hidapi>=0.14,<1
