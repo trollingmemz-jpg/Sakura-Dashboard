@@ -22,8 +22,19 @@ def main():
     from winrt.windows.storage.streams import DataReader
     from winrt.windows.ui.notifications.management import UserNotificationListener
     import windows_mobile,qrcode,cryptography
-    from pycaw.pycaw import AudioUtilities
-    import source_volume
+    mark('Audio COM dependency import on separate STA thread')
+    import threading
+    errors=[]
+    def check_audio_com():
+     try:
+      from pycaw.pycaw import AudioUtilities
+      import source_volume
+     except BaseException:
+      errors.append(traceback.format_exc())
+    audio_check=threading.Thread(target=check_audio_com,daemon=True)
+    audio_check.start();audio_check.join(15)
+    if audio_check.is_alive():raise RuntimeError('Audio COM import timed out')
+    if errors:raise RuntimeError(errors[0])
     from PySide6.QtWidgets import QApplication,QWidget
     from windows_theme import apply_theme
     from inline_panel import InlinePanel,PanelSurface
