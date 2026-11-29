@@ -63,13 +63,19 @@ class AutoHide(QObject):
   u.GetWindowTextLengthW.argtypes=[wintypes.HWND];u.GetWindowTextW.argtypes=[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int]
   u.GetWindowThreadProcessId.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)]
   u.GetWindowRect.argtypes=[wintypes.HWND,ctypes.POINTER(wintypes.RECT)]
-  if not self.hidden:self.monitor=u.MonitorFromWindow(int(self.window.winId()),2)
+  self.monitor=u.MonitorFromWindow(int(self.window.winId()),2)
+  dwm=ctypes.WinDLL('dwmapi',use_last_error=True)
+  dwm.DwmGetWindowAttribute.argtypes=[wintypes.HWND,wintypes.DWORD,ctypes.c_void_p,wintypes.DWORD]
+  dwm.DwmGetWindowAttribute.restype=ctypes.c_long
   found=False
   callback=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
   @callback
   def visit(hwnd,_):
    nonlocal found
    if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or u.MonitorFromWindow(hwnd,2)!=self.monitor:return True
+   # Windows on inactive virtual desktops can be WS_VISIBLE but DWM-cloaked.
+   cloaked=wintypes.DWORD()
+   if dwm.DwmGetWindowAttribute(hwnd,14,ctypes.byref(cloaked),ctypes.sizeof(cloaked))!=0 or cloaked.value:return True
    rect=wintypes.RECT()
    if not u.GetWindowRect(hwnd,ctypes.byref(rect)) or rect.right-rect.left<160 or rect.bottom-rect.top<100:return True
    length=u.GetWindowTextLengthW(hwnd)

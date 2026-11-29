@@ -206,6 +206,19 @@ class Dashboard(QWidget):
   self.hide()
  def tray_activated(self,reason):
   if reason in (QSystemTrayIcon.ActivationReason.Trigger,QSystemTrayIcon.ActivationReason.DoubleClick):self.restore_from_tray()
+ def recover_existing_window(self):
+  if getattr(self,'_closing_sakura',False):return
+  if self.tray_hidden:self.restore_from_tray();return
+  self.game_autohide.hidden=False;self.game_autohide.misses=0
+  self.tray_restore_until=time.monotonic()+5
+  self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating,False)
+  if self.isMinimized():self.showNormal()
+  else:self.show()
+  # Recover windows stranded by disconnected or rearranged monitors.
+  if not any(screen.availableGeometry().intersects(self.frameGeometry()) for screen in QApplication.screens()):
+   screen=QApplication.primaryScreen()
+   if screen:self.move(screen.availableGeometry().center()-self.rect().center())
+  self.raise_();self.activateWindow()
  def restore_from_tray(self):
   if not self.tray_hidden:return
   self.tray_hidden=False
@@ -706,5 +719,15 @@ apply_theme(app)
 from PySide6.QtCore import QLockFile
 state=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'Sakura'/'state';state.mkdir(parents=True,exist_ok=True)
 lock=QLockFile(str(state/'dashboard.lock'));lock.setStaleLockTime(0)
-if not lock.tryLock(0):sys.exit(0)
-w=Dashboard();w.show();sys.exit(app.exec())
+restore_request=state/'dashboard-restore.request'
+if not lock.tryLock(0):
+ try:restore_request.touch()
+ except OSError:pass
+ sys.exit(0)
+w=Dashboard();w.show()
+def check_restore_request():
+ try:restore_request.unlink()
+ except OSError:return
+ w.recover_existing_window()
+restore_timer=QTimer(w);restore_timer.timeout.connect(check_restore_request);restore_timer.start(500)
+sys.exit(app.exec())
