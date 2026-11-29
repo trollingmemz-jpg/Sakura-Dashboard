@@ -224,7 +224,7 @@ class Dashboard(QWidget):
   self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
 
- def open_diagnostics(self):
+ def open_diagnostics(self, attach=False):
   from PySide6.QtWidgets import QPlainTextEdit
   import platform, socket, re
   dlg=QDialog(self);dlg.setWindowTitle('Help & Diagnostics');dlg.resize(680,520);layout=QVBoxLayout(dlg)
@@ -233,6 +233,10 @@ class Dashboard(QWidget):
   generate=QPushButton('Generate support report');layout.addWidget(generate)
   copy=QPushButton('Copy report');copy.setEnabled(False);layout.addWidget(copy)
   save=QPushButton('Save report');save.setEnabled(False);layout.addWidget(save)
+  use=None
+  if attach:
+   use=QPushButton('Add to support draft');use.setEnabled(False);layout.addWidget(use)
+   use.clicked.connect(dlg.accept)
   def collect():
    lines=['Sakura Windows support report','Build: '+str(self.updater.build),'Windows version: '+platform.version(),'Architecture: '+platform.machine(),'Game Sync: '+('Running' if self.sync_status else 'Offline'),'Local media detected: '+('Yes' if self.media.state else 'No'),'Local playback active: '+('Yes' if self.media.state.get('playing') else 'No'),'Audio visualiser enabled: '+str(bool(self.display_options.get('visualiser',False)))]
    app=str(self.media.state.get('app','')).lower()
@@ -270,17 +274,21 @@ class Dashboard(QWidget):
     result.append(base)
    except Exception:result.append('Support report could not be generated. Please retry.')
   def start():
-   result.clear();generate.setEnabled(False);copy.setEnabled(False);save.setEnabled(False);report.setPlainText('Collecting diagnostics…');threading.Thread(target=worker,daemon=True).start()
+   result.clear();generate.setEnabled(False);copy.setEnabled(False);save.setEnabled(False)
+   if use:use.setEnabled(False)
+   report.setPlainText('Collecting diagnostics…');threading.Thread(target=worker,daemon=True).start()
   def check():
    if result and not generate.isEnabled():
     report.setPlainText(result[0]);generate.setEnabled(True);copy.setEnabled(True);save.setEnabled(True)
+    if use:use.setEnabled(result[0].startswith('Sakura Windows support report\n'))
   def export():
    path,_=QFileDialog.getSaveFileName(dlg,'Save support report','Sakura-support.txt','Text files (*.txt)')
    if path:
     try:Path(path).write_text(report.toPlainText(),encoding='utf-8')
     except OSError:QMessageBox.warning(dlg,'Support report','Unable to save report.')
   generate.clicked.connect(start);copy.clicked.connect(lambda:QApplication.clipboard().setText(report.toPlainText()));save.clicked.connect(export)
-  timer=QTimer(dlg);timer.timeout.connect(check);timer.start(150);start();dlg.exec();timer.stop()
+  timer=QTimer(dlg);timer.timeout.connect(check);timer.start(150);start();outcome=dlg.exec();timer.stop()
+  if use and use.isEnabled() and outcome==QDialog.DialogCode.Accepted:return report.toPlainText()
 
  def open_system(self):
   dlg=InlinePanel(self);dlg.setWindowTitle('Sakura / System');layout=QVBoxLayout(dlg)

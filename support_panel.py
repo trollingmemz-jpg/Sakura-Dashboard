@@ -99,6 +99,14 @@ def support_panel(host):
     label('Tell us what went wrong', report)
     subject = QLineEdit(); subject.setPlaceholderText('Issue title'); subject.setMaxLength(160); report.addWidget(subject)
     body = QPlainTextEdit(); body.setPlaceholderText('Describe the problem and how to reproduce it. Avoid personal details.'); report.addWidget(body)
+    diagnostics = QPushButton('Review and add Windows diagnostics'); report.addWidget(diagnostics)
+    def add_diagnostics():
+        text = host.open_diagnostics(attach=True)
+        if text:
+            description = body.toPlainText().rstrip()
+            body.setPlainText((description+'\n\n' if description else '')+text)
+            consent.setChecked(False)
+    diagnostics.clicked.connect(add_diagnostics)
     hardware = QCheckBox('Include platform information'); report.addWidget(hardware)
     perf = QCheckBox('Performance statistics unavailable'); perf.setEnabled(False); report.addWidget(perf)
     consent = QCheckBox('I agree to send this report and my installation UUID to Sakura Support.'); report.addWidget(consent)
@@ -117,7 +125,10 @@ def support_panel(host):
     alerts = QCheckBox('Receive Sakura Support reply notifications'); privacy.addWidget(alerts)
     alerts.setChecked(bool(data.get('reply_notifications', True)))
     def change_alerts(value):
-        data['reply_notifications']=bool(value); save(data)
+        if getattr(host, '_support_busy', False): return
+        data['reply_notifications']=bool(value)
+        if persist():
+            host.support_reply_monitor.connect_push()
     alerts.toggled.connect(change_alerts)
     auto = QCheckBox('Allow automatic crash reporting in a future connected version')
     auto.setChecked(False); auto.setEnabled(False); privacy.addWidget(auto)
@@ -155,7 +166,7 @@ def support_panel(host):
         if getattr(host, '_support_busy', False): return
         host._support_busy = True
         status.setText('Contacting Sakura Support…')
-        submit.setEnabled(False); send.setEnabled(False); hardware.setEnabled(False); delete.setEnabled(False); reply_button.setEnabled(False); reply.setEnabled(False); items.setEnabled(False)
+        submit.setEnabled(False); send.setEnabled(False); hardware.setEnabled(False); diagnostics.setEnabled(False); alerts.setEnabled(False); delete.setEnabled(False); reply_button.setEnabled(False); reply.setEnabled(False); items.setEnabled(False)
         def run():
             try: results.put((done, work(), None))
             except Exception as exc: results.put((done, None, str(exc)))
@@ -167,7 +178,7 @@ def support_panel(host):
         if error: status.setText(error)
         else: status.setText('Sakura Support connected')
         done(value, error)
-        send.setEnabled(True); hardware.setEnabled(True); delete.setEnabled(not data.get('token')); items.setEnabled(True); reply.setEnabled(True); refresh_preview(); update_reply_button()
+        send.setEnabled(True); hardware.setEnabled(True); diagnostics.setEnabled(True); alerts.setEnabled(True); delete.setEnabled(not data.get('token')); items.setEnabled(True); reply.setEnabled(True); refresh_preview(); update_reply_button()
     timer.timeout.connect(drain); timer.start(100)
     def submit_report():
         if not consent.isChecked() or not submit.isEnabled(): return

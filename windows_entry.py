@@ -12,8 +12,7 @@ def main():
   from winrt.windows.ui.notifications.management import UserNotificationListener
   import windows_mobile,qrcode,cryptography
   from pycaw.pycaw import AudioUtilities
-  import source_volume, support_panel
-  from PySide6.QtWebSockets import QWebSocket
+  import source_volume
   from PySide6.QtWidgets import QApplication,QWidget
   from windows_theme import apply_theme
   from inline_panel import InlinePanel,PanelSurface
@@ -22,6 +21,18 @@ def main():
   host=QWidget();panel=InlinePanel(host);panel.resize(200,120);surface=PanelSurface(panel);surface.resize(100,80)
   for widget in (panel,surface):
    if widget.grab().toImage().pixelColor(20,20)!=QColor('#201329'):raise RuntimeError('Sakura panel background smoke test failed')
+  from PySide6.QtWebSockets import QWebSocket
+  from PySide6.QtNetwork import QNetworkRequest,QSslSocket
+  import tempfile,support_panel
+  with tempfile.TemporaryDirectory() as folder:
+   support_panel.ROOT=Path(folder)
+   support_panel.FILE=support_panel.ROOT/'support-preview.json'
+   data=support_panel.load()
+   assert not data.get('token') and not data.get('auto')
+   support_panel.save(data)
+   assert support_panel.load()==data
+   assert QWebSocket().isValid() is False and QNetworkRequest().url().isEmpty()
+   assert QSslSocket.supportsSsl(), "Qt TLS backend is unavailable"
   import bloom,layout_editor,desktop_notifications,live_lyrics,responsive_layout,windows_notifications
   return
  try:
