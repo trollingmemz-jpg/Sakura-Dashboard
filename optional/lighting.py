@@ -296,7 +296,7 @@ class VisorChallenge:
     EVENT=struct.Struct('@llHHi')
     def __init__(self):
         self.fd=None;self.target=None;self.deadline=0.;self.flash_until=0.;self.hit=False
-        self.score=0;self.streak=0;self.seen=0.;self.note='Waiting for a track skip';self.candidates=[];self.last_zone=None;self.failure_id=''
+        self.score=0;self.streak=0;self.seen=0.;self.note='Waiting for a track skip';self.candidates=[];self.last_zone=None;self.failure_id='';self.demo_key=None;self.demo_zone=None
     def close(self):
         if self.fd is not None:
             try:os.close(self.fd)
@@ -309,13 +309,13 @@ class VisorChallenge:
         candidates=challenge_mapping(device)
         if not candidates:
             self.note='Challenge unavailable: calibrate keyboard zones first';return
-        self.candidates=[(indices,[k for k in codes if k not in (58,69,70)]) for indices,codes in candidates];self.candidates=[(indices,codes) for indices,codes in self.candidates if codes];self.score=0;self.streak=0
+        self.demo_key=None;self.demo_zone=None;self.demo_zones={tuple(indices):i for i,(indices,codes) in enumerate(candidates)};self.candidates=[(indices,[k for k in codes if k not in (58,69,70)]) for indices,codes in candidates];self.candidates=[(indices,codes) for indices,codes in self.candidates if codes];self.score=0;self.streak=0
         if not self.candidates:self.note='No playable calibrated keys';return
         self.next_round(now)
     def round_seconds(self):return max(.35,1.0-.025*self.score)
     def public_status(self):
         phase='playing' if self.fd is not None else ('hit' if self.hit else 'miss') if self.target is not None else 'finished' if self.note.startswith('Game over') else 'idle'
-        return dict(failure_id=self.failure_id,phase=phase,score=self.score,level=self.score+1 if phase=='playing' else max(1,self.score+(0 if phase=='hit' else 1)),window_ms=round(self.round_seconds()*1000),note=self.note)
+        return dict(demo_zone=self.demo_zone if self.target is not None else None,demo_key=self.demo_key, failure_id=self.failure_id,phase=phase,score=self.score,level=self.score+1 if phase=='playing' else max(1,self.score+(0 if phase=='hit' else 1)),window_ms=round(self.round_seconds()*1000),note=self.note)
     def next_round(self,now):
         # Reopen for each round so presses during the result flash cannot score.
         self.close()
@@ -328,7 +328,7 @@ class VisorChallenge:
             self.cancel();self.note='Challenge unavailable: K55 input not readable';return False
         choices=[i for i in range(len(self.candidates)) if i!=self.last_zone] or list(range(len(self.candidates)))
         self.last_zone=random.choice(choices)
-        indices,codes=self.candidates[self.last_zone];self.target=(indices,set(codes));self.deadline=now+self.round_seconds();self.hit=False;self.flash_until=0.
+        indices,codes=self.candidates[self.last_zone];self.demo_zone=self.demo_zones[tuple(indices)];self.target=(indices,set(codes));self.deadline=now+self.round_seconds();self.hit=False;self.flash_until=0.
         self.note=f'Hit any key in the white zone! | Score {self.score}';return True
     def frame(self,values,now,brightness):
         if self.target is None:return values
@@ -341,7 +341,7 @@ class VisorChallenge:
                     if not raw:break
                     for _,_,kind,k,value in self.EVENT.iter_unpack(raw):
                         if kind==1 and k in codes and value==1 and now<=self.deadline:
-                            self.hit=True;self.score+=1;self.streak+=1;self.flash_until=now+.24;self.close();break
+                            self.demo_key=k;self.hit=True;self.score+=1;self.streak+=1;self.flash_until=now+.24;self.close();break
                     if self.fd is None:break
             except (OSError,ValueError):self.cancel();return values
             if self.fd is not None and now>=self.deadline:
