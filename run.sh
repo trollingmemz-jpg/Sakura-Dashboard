@@ -54,7 +54,7 @@ fi
 if [[ -f "$HOME/.local/share/sakura-lighting/lighting.py" && -f optional/lighting.py ]]; then
     lighting_python="$sync/venv/bin/python"
     [[ -x "$lighting_python" ]] || lighting_python="$root/.venv/bin/python"
-    if ! cmp -s optional/lighting.py "$HOME/.local/share/sakura-lighting/lighting.py"; then
+    if ! cmp -s optional/lighting.py "$HOME/.local/share/sakura-lighting/lighting.py" || ! cmp -s Sakura-RGB-Engine/engine.py "$HOME/.local/share/sakura-lighting/native_engine.py"; then
         "$lighting_python" optional/lighting.py --install >>"$log" 2>&1 || true
     fi
 fi
