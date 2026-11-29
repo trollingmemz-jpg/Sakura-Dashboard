@@ -35,8 +35,26 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath dist/Sakura/Sakura.exe -ArgumentList '--smoke-test' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          $env:SAKURA_SMOKE_LOG = Join-Path $PWD 'smoke-test.log'
+          $p = Start-Process -FilePath dist/Sakura/Sakura.exe -ArgumentList '--smoke-test' -PassThru
+          try {
+            if (-not $p.WaitForExit(60000)) {
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              throw 'Packaged smoke test timed out after 60 seconds'
+            }
+            if ($p.ExitCode -ne 0) { throw "Packaged smoke test exited $($p.ExitCode)" }
+            if (-not (Test-Path $env:SAKURA_SMOKE_LOG)) { throw 'Missing smoke test log' }
+            if (-not (Select-String -Path $env:SAKURA_SMOKE_LOG -Pattern 'All smoke assertions passed' -Quiet)) { throw 'Smoke assertions did not complete' }
+          } finally {
+            if (Test-Path $env:SAKURA_SMOKE_LOG) { Get-Content $env:SAKURA_SMOKE_LOG }
+          }
+      - name: Upload smoke test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Smoke-Log
+          path: smoke-test.log
+          if-no-files-found: ignore
       - name: Install installer compiler
         run: choco install innosetup --yes --no-progress
       - name: Build installer
