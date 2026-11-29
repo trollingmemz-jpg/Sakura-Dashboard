@@ -51,6 +51,7 @@ class Engine:
         self.keyboard_refresh = {}
         self.ram_devices = {}
         self.verification_mode='full'
+        self.minimal_devices=set()
         self.hid_verified={};self.ram_verified={};self.mouse_verified={}
         self.mouse_frames = {}
         self.mouse_rows = {}
@@ -83,6 +84,14 @@ class Engine:
                 time.sleep(delay)
         return {'status':'failed','attempts':attempts,'devices':[]}
 
+    def verification_for(self,device):
+        key='ram' if device.kind=='RAM RGB' else 'keyboard' if device.identifier=='1B1C:1BFE' else 'mouse' if device.identifier=='1B1C:1B3C' else None
+        return 'minimal' if key in self.minimal_devices else self.verification_mode
+
+    def identity_fresh(self,device,stamp):
+        mode=self.verification_for(device)
+        return mode=='minimal' or (mode=='cached' and time.monotonic()-stamp<2)
+
     def hid_output_path(self, device, product):
         # Exact wired Harpoon ID, vendor output interface only.
         if platform.system()!='Linux' or device.identifier!=f'1B1C:{product:04X}' or device.interface!=1:
@@ -95,7 +104,7 @@ class Engine:
             generation=(str(node.resolve(strict=True)),p.stat().st_rdev,p.stat().st_ino)
             key=(str(p),product)
             cached=self.hid_verified.get(key)
-            if self.verification_mode=='cached' and cached and cached[0]==generation and time.monotonic()-cached[1]<2 and os.access(p,os.W_OK):return p
+            if cached and cached[0]==generation and self.identity_fresh(device,cached[1]) and os.access(p,os.W_OK):return p
             fields=dict(line.split('=',1) for line in (node/'uevent').read_text().splitlines() if '=' in line)
             bus,vendor,actual_product=(int(x,16) for x in fields['HID_ID'].split(':'))
             if (bus,vendor,actual_product)!=(3,0x1b1c,product):return None
@@ -249,7 +258,7 @@ class Engine:
             if (parent/'idVendor').read_text().strip().lower()!='1b1c' or (parent/'idProduct').read_text().strip().lower()!='1b3c':return None
             st=path.stat();generation=(str(node),st.st_ino,st.st_rdev)
             cached=self.mouse_verified.get(str(path))
-            if self.verification_mode=='cached' and cached and cached[0]==generation and time.monotonic()-cached[1]<2:return cached[2]
+            if cached and cached[0]==generation and self.identity_fresh(device,cached[1]):return cached[2]
             serial=(parent/'serial').read_text().strip() if (parent/'serial').is_file() else ''
             identity=(str(parent),serial)
             self.mouse_verified[str(path)]=(generation,time.monotonic(),identity)
@@ -293,6 +302,9 @@ class Engine:
     def maintain(self, poll_dpi=True):
         # Desired frame survives a failed transport session.
         with self.lock:
+            offset=self.suspend_offset()
+            if offset is not None and self.sleep_offset is not None and offset-self.sleep_offset>.5:
+                self.hid_verified.clear();self.ram_verified.clear();self.mouse_verified.clear()
             self.restore_mice()
             for key,zones in list(self.keyboard_frames.items()):
                 if time.monotonic()-self.keyboard_refresh.get(key,0)<.15:continue
@@ -441,7 +453,7 @@ class Engine:
                 generation=(st.st_dev,st.st_ino,st.st_rdev,str((Path('/sys/bus/i2c/devices')/f'i2c-{number}').resolve(strict=True)))
                 cached=self.ram_verified.get(key)
                 try:
-                    if self.verification_mode!='cached' or not cached or cached[0]!=generation or time.monotonic()-cached[1]>=2:
+                    if not cached or cached[0]!=generation or not self.identity_fresh(device,cached[1]):
                         protocol=self.ram_identity(bus,address)
                         if protocol is None or protocol<4:raise OSError('RAM identity verification failed')
                         self.ram_verified[key]=(generation,time.monotonic())

@@ -470,6 +470,29 @@ class Dashboard(QWidget):
   backend_status=QLabel('RGB backend: waiting for lighting status');backend_status.setWordWrap(True);backend_status.setStyleSheet('color:#76d6ce;font-weight:600');features.addWidget(backend_status)
   verification=QComboBox();verification.addItems(['Full verification — compatibility','Cached verification — experimental']);verification.setCurrentIndex(1 if view.get('rgb_verification')=='cached' else 0);features.addWidget(QLabel('Native RGB verification'));features.addWidget(verification)
   verification_hint=QLabel('Cached mode rechecks device identities every 2 seconds and on reconnect. Required protocol replies remain enabled.');verification_hint.setWordWrap(True);features.addWidget(verification_hint)
+  saved_minimal=view.get('rgb_minimal_devices',[])
+  minimal_devices=set(k for k in ('keyboard','mouse','ram') if isinstance(saved_minimal,list) and k in saved_minimal)
+  critical_button=QPushButton('Critical Engine Settings');critical_button.setStyleSheet('color:#ff9292;font-weight:bold;padding:8px');features.addWidget(critical_button)
+  critical_summary=QLabel();critical_summary.setWordWrap(True);features.addWidget(critical_summary)
+  def refresh_critical():
+   critical_summary.setText('Minimal verification: '+(', '.join({'keyboard':'Keyboard','mouse':'Mouse','ram':'Both RAM sticks'}[k] for k in ('keyboard','mouse','ram') if k in minimal_devices) or 'Disabled'))
+  def open_critical():
+   dialog=QDialog(dlg);dialog.setWindowTitle('Critical Engine Settings');dialog.resize(510,300)
+   panel=QVBoxLayout(dialog)
+   warning=QLabel('Experimental hardware settings. Minimal verification skips periodic identity reads after a verified connection. Device generation, permissions and required protocol replies remain checked. A device that changes identity without reconnecting may not be detected immediately.');warning.setWordWrap(True);warning.setStyleSheet('color:#ff9292');panel.addWidget(warning)
+   controls={}
+   for key,label in [('keyboard','Keyboard'),('mouse','Mouse'),('ram','Both RAM sticks')]:
+    check=QCheckBox('Minimal verification — '+label);check.setChecked(key in minimal_devices);panel.addWidget(check);controls[key]=check
+   reset=QPushButton('Restore safe defaults');reset.clicked.connect(lambda:[check.setChecked(False) for check in controls.values()]);panel.addWidget(reset)
+   buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel);panel.addWidget(buttons);buttons.rejected.connect(dialog.reject)
+   def confirm():
+    selected={k for k,check in controls.items() if check.isChecked()}
+    if selected-minimal_devices:
+     labels=', '.join({'keyboard':'Keyboard','mouse':'Mouse','ram':'Both RAM sticks'}[k] for k in ('keyboard','mouse','ram') if k in selected-minimal_devices)
+     if QMessageBox.warning(dialog,'Confirm experimental verification','Enable minimal verification for '+labels+'? Other devices keep their normal verification setting.',QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:return
+    minimal_devices.clear();minimal_devices.update(selected);refresh_critical();dialog.accept()
+   buttons.accepted.connect(confirm);dialog.exec()
+  critical_button.clicked.connect(open_critical);refresh_critical()
   chroma_effect=QComboBox();chroma_effect.addItems(['Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic']);chroma_effect.setCurrentText(view.get('chroma_effect') if view.get('chroma_effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic') else 'Spectrum');features.addWidget(QLabel('Media lighting effect'));features.addWidget(chroma_effect)
   ripple_speed=QSlider(Qt.Orientation.Horizontal);ripple_speed.setRange(25,200);ripple_speed.setValue(round(100*float(view.get('ripple_duration',.75))))
   ripple_label=QLabel();ripple_speed.valueChanged.connect(lambda v:ripple_label.setText(f'Ripple travel time: {v/100:.2f} s (left = faster)'));ripple_label.setText(f'Ripple travel time: {ripple_speed.value()/100:.2f} s (left = faster)');features.addWidget(ripple_label);features.addWidget(ripple_speed)
@@ -774,7 +797,7 @@ class Dashboard(QWidget):
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
    game={k:v.isChecked() for k,v in controls.items()};game.update(combat=combat.text().strip(),device=device.currentText().strip(),threshold=threshold.value())
    self.write_setting('dashboard-game.request',game)
-   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),chroma_effect=chroma_effect.currentText(),ripple_duration=ripple_speed.value()/100,chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,rgb_verification='cached' if verification.currentIndex()==1 else 'full',chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
+   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),chroma_effect=chroma_effect.currentText(),ripple_duration=ripple_speed.value()/100,chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,rgb_verification='cached' if verification.currentIndex()==1 else 'full',rgb_minimal_devices=sorted(minimal_devices),chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
   except OSError as e:QMessageBox.warning(self,'RGB settings',str(e))
   if not self.sync_status:self.sync_started=False;self.ensure_sync()
  def write_setting(self,name,data):

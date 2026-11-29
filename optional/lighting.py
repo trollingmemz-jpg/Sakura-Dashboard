@@ -470,7 +470,7 @@ def main():
     timer=QTimer(win);timer.timeout.connect(tick);timer.start(150)
     def worker():
         native=None; native_mode=native_engine_path() is not None and os.environ.get('SAKURA_RGB_BACKEND')!='legacy'
-        outputs={}; groups=[]; retired=[]; verification='full';verification_checked=-100.
+        outputs={}; groups=[]; retired=[]; verification='full';minimal_devices=set();verification_checked=-100.
         client=None; mouse_client=None;mouse_device=None;mouse_retry=0.;mouse_error=''; devices={}; last={};retry=0
         def disconnect():
             nonlocal client,devices,native
@@ -511,13 +511,15 @@ def main():
                 verification_checked=now
                 config=read(SYNC.with_name('dashboard-display.json'),{})
                 requested='cached' if isinstance(config,dict) and config.get('rgb_verification')=='cached' else 'full'
-                if requested!=verification:
-                    verification=requested;disconnect();retry=now
+                raw_minimal=config.get('rgb_minimal_devices',[]) if isinstance(config,dict) else []
+                requested_minimal=set(k for k in ('keyboard','mouse','ram') if isinstance(raw_minimal,list) and k in raw_minimal)
+                if requested!=verification or requested_minimal!=minimal_devices:
+                    verification=requested;minimal_devices=requested_minimal;disconnect();retry=now
             retired[:]=[g for g in retired if g.thread.is_alive()]
             if native_mode and native is None and not retired and now>=retry:
                 retry=now+5
                 try:
-                    native=load_native();native.verification_mode=verification
+                    native=load_native();native.verification_mode=verification;native.minimal_devices=set(minimal_devices)
                     result=native.initialise()
                     if result['status']!='ready':raise RuntimeError('Native engine: '+result['status']+'; '+ '; '.join(native.notes))
                     ram=[]
@@ -536,7 +538,7 @@ def main():
                                 engine.devices=[d.device for d in subset.values()]
                                 engine.ram_devices={d.device.identifier:native.ram_devices[d.device.identifier] for d in subset.values() if d.device.kind=='RAM RGB'}
                                 for d in subset.values():d.engine=engine
-                            engine.verification_mode=verification
+                            engine.verification_mode=verification;engine.minimal_devices=set(minimal_devices)
                             group=NativeOutput(engine,subset);groups.append(group)
                             for k in subset:outputs[k]=group
                         if 'keyboard' not in devices:native.close()
@@ -714,7 +716,7 @@ def main():
             state['challenge']=challenge.public_status() if challenge_enabled else {}
             state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
             if native_mode:
-                state['status']+=' | Verification: '+verification+' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'+(' | Device FPS: '+', '.join(k+' '+format(v[2],'.0f') for k,v in actual_stats.items()) if groups else '')
+                state['status']+=' | Verification: '+verification+(' (minimal: '+', '.join(sorted(minimal_devices))+')' if minimal_devices else '')+' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'+(' | Device FPS: '+', '.join(k+' '+format(v[2],'.0f') for k,v in actual_stats.items()) if groups else '')
         challenge.cancel();disconnect();disconnect_mouse()
         for group in retired:group.thread.join()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
