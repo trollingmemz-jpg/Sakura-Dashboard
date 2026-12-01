@@ -50,6 +50,7 @@ class Engine:
         self.keyboard_frames = {}
         self.keyboard_refresh = {}
         self.ram_devices = {}
+        self.ram_enabled=None
         self.verification_mode='full'
         self.minimal_devices=set()
         self.hid_verified={};self.ram_verified={};self.mouse_verified={}
@@ -413,7 +414,7 @@ class Engine:
 
     def scan_ram(self):
         self.ram_devices.clear();self.ram_verified.clear()
-        if os.environ.get('SAKURA_RAM_TEST')!='1':return
+        if self.ram_enabled is not True and os.environ.get('SAKURA_RAM_TEST')!='1':return
         try:
             from smbus2 import SMBus
         except ImportError:
