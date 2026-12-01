@@ -1,5 +1,5 @@
 """Sakura Lighting Studio — edit the physical LED layout and preview the real Visor renderer."""
-import json,math,time
+import json,math,time,socket,secrets
 from pathlib import Path
 from PySide6.QtCore import Qt,QRectF,QPointF,QTimer,QSignalBlocker
 from PySide6.QtGui import QColor,QPainter,QPen,QBrush,QFont
@@ -105,7 +105,14 @@ def open_studio(parent,root=None):
     play=QCheckBox('Preview Visor');play.setChecked(True);tools.addWidget(play)
     tools.addWidget(QLabel('Direction'));direction=QComboBox();direction.addItems(['Alternate','Forward','Reverse']);tools.addWidget(direction)
     tools.addWidget(QLabel('Travel time'));duration=QDoubleSpinBox();duration.setRange(.25,3);duration.setSingleStep(.1);duration.setDecimals(2);duration.setSuffix(' s');duration.setValue(visor_duration(data));tools.addWidget(duration);tools.addStretch()
-    footer=QLabel('Preview only • no hardware writes • actual colour-change direction follows track controls');footer.setWordWrap(True);footer.setStyleSheet('color:#b89ab5');outer.addWidget(footer)
+    live=QCheckBox('Live hardware preview');live.setChecked(True);outer.addWidget(live)
+    footer=QLabel('Waiting for Sakura Lighting…');footer.setWordWrap(True);footer.setStyleSheet('color:#b89ab5');outer.addWidget(footer)
+    preview_token=secrets.token_hex(16);preview_socket=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);preview_socket.setblocking(False);preview_path=root/'studio-preview.sock';last_status=0.
+    def transmit(frames=None):
+        packet=dict(token=preview_token,time=time.monotonic(),active=frames is not None,frames=frames or {})
+        try:preview_socket.sendto(json.dumps(packet,separators=(',',':')).encode(),str(preview_path));return True
+        except OSError:return False
+    live.toggled.connect(lambda enabled:transmit() if not enabled else None)
     devices={};dots={};points={};inventory={};labels={}
     for k,default in DEFAULTS.items():
         info=saved.get(k,{}) if isinstance(saved.get(k,{}),dict) else {}
@@ -182,17 +189,29 @@ def open_studio(parent,root=None):
     reset.clicked.connect(reset_layout);reset_zones.clicked.connect(clear_zones);select_device()
     started=time.monotonic()
     def animate():
+        nonlocal last_status
         elapsed=time.monotonic()-started;travel=duration.value();cycle=travel+.35
         leg=int(elapsed/cycle);progress=min(1,(elapsed%cycle)/travel)
         reverse=direction.currentIndex()==2 or (direction.currentIndex()==0 and leg%2==1)
         a,b=((244,120,215),(70,100,220)) if reverse else ((70,100,220),(244,120,215))
         coords=canvas_positions(current_layout(),inventory)
-        selected=selector.currentData();selected_led=zone.currentData()
+        selected=selector.currentData();selected_led=zone.currentData();hardware_frames={}
         for k,item in devices.items():
             bounds=item.sceneBoundingRect();label=labels[k];label.setPos(bounds.center().x()-label.boundingRect().width()/2,max(0,bounds.top()-label.boundingRect().height()-4))
             values=visor_frame([a]*inventory[k],[b]*inventory[k],progress,100,-1 if reverse else 1,coords.get(k)) if play.isChecked() else [b]*inventory[k]
+            hardware_frames[k]=values
             for i,(dot,rgb) in enumerate(zip(dots[k],values)):
                 dot.setBrush(QBrush(QColor(*rgb)));dot.setPen(QPen(QColor('#ffffff'),1.5) if k==selected and i==selected_led else QPen(Qt.PenStyle.NoPen))
+        sent=transmit(hardware_frames) if live.isChecked() else False
+        if time.monotonic()-last_status>=.25:
+            last_status=time.monotonic()
+            if not live.isChecked():footer.setText('Screen preview only • normal hardware lighting restored')
+            elif not sent:footer.setText('Hardware preview waiting • enable media-reactive hardware lighting or start Sakura Lighting')
+            else:
+                status=read(root/'studio-preview-status.json',{})
+                active=status.get('devices',[]) if isinstance(status,dict) and status.get('token')==preview_token and type(status.get('heartbeat')) in (int,float) and 0<=time.time()-status['heartbeat']<1 else []
+                if active:footer.setText('Live hardware: '+', '.join(NAMES[k] for k in active if k in NAMES)+' • normal lighting returns when Studio closes')
+                else:footer.setText('Waiting for active, matching RGB devices • check enabled devices and LED counts')
     timer=QTimer(editor);timer.timeout.connect(animate);timer.start(33);animate()
     buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);outer.addWidget(buttons)
     def commit():
@@ -202,4 +221,5 @@ def open_studio(parent,root=None):
         editor.accept()
     buttons.accepted.connect(commit);buttons.rejected.connect(editor.reject)
     try:editor.exec()
-    finally:timer.stop()
+    finally:
+        timer.stop();transmit();preview_socket.close()
