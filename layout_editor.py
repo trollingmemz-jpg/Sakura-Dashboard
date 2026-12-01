@@ -88,6 +88,19 @@ class LayoutEditor:
             minw,minh=(72,32) if name=='notifications' else (40,28)
             r.setWidth(max(min(minw,w-r.x()),min(w-r.x(),r.width()+dx)))
             r.setHeight(max(min(minh,h-r.y()),min(h-r.y(),r.height()+dy)))
+            xs=[0,w/2,w];ys=[0,h/2,h]
+            for other,rect in self.regions.items():
+                if other!=name:
+                    xs.extend([rect.left(),rect.center().x(),rect.right()])
+                    ys.extend([rect.top(),rect.center().y(),rect.bottom()])
+            for lines,edge,origin,minimum,limit,axis in [(xs,r.right(),r.left(),minw,w,'x'),(ys,r.bottom(),r.top(),minh,h,'y')]:
+                candidates=[(abs(edge-line),line) for line in lines if origin+minimum<=line<=limit]
+                if candidates:
+                    distance,line=min(candidates)
+                    if distance<=6:
+                        if axis=='x':r.setWidth(line-origin)
+                        else:r.setHeight(line-origin)
+                        self.guides.append((axis,line))
         else:
             x=max(0,min(w-r.width(),r.x()+dx));y=max(0,min(h-r.height(),r.y()+dy))
             xs=[0,w/2,w];ys=[0,h/2,h]
@@ -125,6 +138,6 @@ class LayoutEditor:
         for axis,line in self.guides:
             if axis=='x':p.drawLine(QPointF(line,0),QPointF(line,self.host.height()))
             else:p.drawLine(QPointF(0,line),QPointF(self.host.width(),line))
-        msg=self.error or 'EDIT LAYOUT  ·  Drag to move  ·  Corner to resize  ·  Bloom for options'
+        msg=self.error or 'EDIT LAYOUT  ·  Drag to move  ·  Corner to resize (snaps to guides)  ·  Bloom for options'
         p.setPen(accent);p.drawText(QRectF(0,self.host.height()-22,self.host.width(),20),Qt.AlignCenter,msg)
         p.restore()
