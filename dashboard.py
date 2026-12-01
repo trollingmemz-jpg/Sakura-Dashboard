@@ -201,25 +201,33 @@ class Dashboard(QWidget):
   action=None
   try:
    if self.editor.active:
-    options=[('Finish',self.editor.toggle),('Reset layout',self.editor.reset),('Cancel',lambda:None)]
+    options=[('Finish editing',self.editor.toggle),('Reset layout',self.editor.reset),('Cancel',lambda:None)]
    else:
-    choice=Bloom(self,self.accent,['Lighting','Spotify','Connections','Appearance','System','Hide to tray'],main_menu=True).exec()-2
-    if choice==5:
-     QTimer.singleShot(0,self.hide_to_tray);return
     groups=[
-     [('Sakura RGB Engine',self.open_rgb_settings),('Lighting settings',lambda:self.open_settings(1))],
-     [('Spotify & Game Sync',self.open_player)],
-     [('Discord',self.open_discord)],
-     [('Display settings',lambda:self.open_settings(2)),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Show lyrics',self.open_lyrics),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
-     [('System settings',self.open_system),('Optional features',self.open_rgb_settings),('Updates',self.open_updates),('Exit Sakura',self.close)]
+     [('Playback devices',self.open_player),('Spotify account',self.open_account),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Live lyrics',self.open_lyrics)],
+     [('Lighting settings',self.open_rgb_settings)],
+     [('Game settings',lambda:self.open_settings(0)),('Game profiles',self.open_profiles),('Game mappings',self.open_sync_settings),('Restart Game Sync',self.restart_game_sync)],
+     [('Display settings',lambda:self.open_settings(2)),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
+     [('Discord',self.open_discord),('Pair phone',self.mobile.show_pairing)],
+     [('System settings',self.open_system),('Updates',self.open_updates),('Sakura Support',lambda:support_panel(self)),('Hide to tray',self.hide_to_tray),('Quit Sakura',self.request_quit)]
     ]
-    if choice<0:return
+    choice=Bloom(self,self.accent,['Music','Lighting','Game Sync','Appearance','Connections','System'],main_menu=True).exec()-2
+    if not 0<=choice<len(groups):return
     options=groups[choice]
-   selection=Bloom(self,self.accent,[label for label,fn in options]).exec()-2
-   if selection==-1 and not self.editor.active:action=self.bloom_again
-   elif 0<=selection<len(options):action=options[selection][1]
+    if len(options)==1:
+     action=options[0][1]
+   if action is None:
+    selection=Bloom(self,self.accent,[label for label,fn in options]).exec()-2
+    if selection==-1 and not self.editor.active:action=self.bloom_again
+    elif 0<=selection<len(options):action=options[selection][1]
   finally:self.panel_active=False
   if action:action()
+ def restart_game_sync(self):
+  try:
+   if self.sync_status:self.write_setting('dashboard-advanced.request',dict(action='quit'));self.sync_started=False;QTimer.singleShot(2500,self.ensure_sync)
+   else:self.sync_started=False;self.ensure_sync()
+   QMessageBox.information(self,'Game Sync','Game Sync restart requested.')
+  except OSError as exc:QMessageBox.warning(self,'Game Sync',str(exc))
  def hide_to_tray(self):
   if not QSystemTrayIcon.isSystemTrayAvailable():
    QMessageBox.information(self,'Sakura','System tray is unavailable. Sakura will stay visible.');return
@@ -349,10 +357,6 @@ class Dashboard(QWidget):
   state=self.sync_root
   def update():
    info.setText('Game Sync: '+('Running' if self.sync_status else 'Offline')+'\nSpotify: '+(self.connect.state.get('device_error') or ('Connected' if self.connect.state.get('time') else 'Connecting'))+'\n'+self.audio_status+'\n'+str(self.sync_status.get('scanner','Scanner offline'))+'\n'+str(self.sync_status.get('rgb','Lighting offline')))
-  def restart():
-   if self.sync_status:self.write_setting('dashboard-advanced.request',dict(action='quit'));self.sync_started=False;QTimer.singleShot(2500,self.ensure_sync)
-   else:self.sync_started=False;self.ensure_sync()
-   log.setText('Game Sync restart requested.')
   def logs():
    try:log.setText('\n'.join((state/'update.log').read_text().splitlines()[-12:]))
    except OSError:log.setText('No update log available.')
@@ -374,14 +378,11 @@ class Dashboard(QWidget):
    for app,title,body,stamp in self.notifications.history:
     label=QLabel(time.strftime('%H:%M',time.localtime(stamp))+'  ·  '+app+'\n'+title+'\n'+body);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);items.addWidget(label)
    panel.exec();timer.stop()
-  for label,fn in [('Pair phone / show pairing QR',lambda:dlg.done(6)),('Notifications',history),('Restart Game Sync',restart),('Relaunch Sakura',relaunch),('Updates',lambda:dlg.done(3)),('Getting started',lambda:dlg.done(4)),('View update log',logs),('Help & Diagnostics',lambda:dlg.done(5)),('Sakura Support',lambda:dlg.done(7)),('Exit Sakura',lambda:(dlg.accept(),self.close()))]:
+  for label,fn in [('Notifications',history),('Relaunch Sakura',relaunch),('Getting started',lambda:dlg.done(4)),('View update log',logs),('Help & Diagnostics',lambda:dlg.done(5))]:
    button=QPushButton(label);button.clicked.connect(fn);layout.addWidget(button)
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(1000);update();result=dlg.exec();timer.stop()
-  if result==3:self.open_updates()
-  elif result==4:self.welcome()
+  if result==4:self.welcome()
   elif result==5:self.open_diagnostics()
-  elif result==6:self.mobile.show_pairing()
-  elif result==7:support_panel(self)
  def open_account(self):
   dlg=InlinePanel(self);dlg.setWindowTitle('Spotify account');layout=QFormLayout(dlg)
   client=QLineEdit(str(self.connect.read('settings.json').get('client','')));layout.addRow('Spotify client ID',client)
@@ -414,15 +415,10 @@ class Dashboard(QWidget):
   if active:return str(active['name'])
   return 'Spotify devices'
  def open_player(self):
-  dlg=InlinePanel(self);dlg.setWindowTitle('Connections / Spotify');layout=QFormLayout(dlg)
+  dlg=InlinePanel(self);dlg.setWindowTitle('Music / Spotify');layout=QFormLayout(dlg)
   hint=QLabel('Local playback works without an account. Remote Spotify devices and automatic playlists require Premium.');hint.setWordWrap(True);layout.addRow(hint)
   local_status=QLabel(self.media.status);local_status.setWordWrap(True);layout.addRow('Local Windows media',local_status)
-  visual=QCheckBox('Enable system audio visualiser');visual.setChecked(bool(self.display_options.get('visualiser',False)));layout.addRow(visual)
   audio_status=QLabel(self.win_audio.status);audio_status.setWordWrap(True);layout.addRow('Audio capture',audio_status)
-  def toggle_visual(value):
-   try:self.write_setting('dashboard-display.json',dict(self.display_options,visualiser=value));self.load_display()
-   except OSError as e:audio_status.setText(str(e))
-  visual.toggled.connect(toggle_visual)
   status=QLabel('Discovering Spotify Connect devices…');status.setWordWrap(True);layout.addRow(status)
   devices=QComboBox();layout.addRow('Playback device',devices)
   transfer=QPushButton('Transfer playback');transfer.setEnabled(False);layout.addRow(transfer)
@@ -432,11 +428,6 @@ class Dashboard(QWidget):
   play=QPushButton('Play playlist');layout.addRow(play)
   shuffle=QCheckBox('Shuffle');shuffle.setChecked(bool(self.player.get('shuffle_state',False)));layout.addRow(shuffle)
   repeat=QComboBox();repeat.addItems(['off','context','track']);repeat.setCurrentText(self.player.get('repeat_state','off'));layout.addRow('Repeat',repeat)
-  discord=QPushButton('Discord connection');discord.clicked.connect(lambda:dlg.done(3));layout.addRow(discord)
-  account=QPushButton('Spotify account settings');account.clicked.connect(lambda:dlg.done(2));layout.addRow(account)
-  game_hint=QLabel('Game Sync • Spotify soundtrack switching requires a connected Spotify account. Game detection and lighting do not.');game_hint.setWordWrap(True);layout.addRow(game_hint)
-  for label,code in [('Game Sync settings',5),('Game profiles',6),('Game mappings and scanner',7)]:
-   button=QPushButton(label);button.clicked.connect(lambda checked=False,code=code:dlg.done(code));layout.addRow(button)
   pending=[0.];seen=[None]
   def send(action,**data):
    pending[0]=time.time();status.setText('Requesting '+action+'…');self.command(action,**data)
@@ -463,13 +454,9 @@ class Dashboard(QWidget):
   repeat.activated.connect(lambda _:send('repeat',value=repeat.currentText()))
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(500);update()
   if self.connect.read('token.json').get('refresh_token'):send('refresh')
-  else:status.setText('Optional Spotify connection: use account settings to sign in.')
+  else:status.setText('Optional Spotify connection: use Music → Spotify account to sign in.')
   result=dlg.exec();timer.stop()
-  if result==2:self.open_account()
-  elif result==3:self.open_discord()
-  elif result==5:self.open_settings(0)
-  elif result==6:self.open_profiles()
-  elif result==7:self.open_sync_settings()
+
  def poll_player(self):
   try:
    state=self.connect.state
@@ -497,7 +484,7 @@ class Dashboard(QWidget):
  def open_rgb_settings(self):
   self.open_settings(1)
  def open_settings(self,index=0):
-  dlg=InlinePanel(self);dlg.setWindowTitle('Sakura • Optional features' if index==1 else 'Sakura • Settings');dlg.setMinimumWidth(560)
+  dlg=InlinePanel(self);dlg.setWindowTitle('Sakura • Lighting' if index==1 else 'Sakura • Settings');dlg.setMinimumWidth(560)
   dlg.setStyleSheet('QDialog{background:#201329;color:#f5d9ef} QLabel,QCheckBox{color:#f5d9ef} QPushButton,QComboBox{background:#39253e;color:#f5d9ef;padding:8px;border-radius:5px}')
   outer=QVBoxLayout(dlg);tabs=QTabWidget();outer.addWidget(tabs)
   general=QWidget();g=QFormLayout(general);tabs.addTab(general,'Game Sync');tabs.setTabVisible(0,index==0)
@@ -539,8 +526,7 @@ class Dashboard(QWidget):
   audio_timer=QTimer(dlg);audio_timer.timeout.connect(lambda:audio_state.setText(self.win_audio.status));audio_timer.start(500)
   adaptive_theme=QCheckBox();adaptive_theme.setChecked(bool(view.get('album_theme',False)));dform.addRow('Colours from album artwork',adaptive_theme)
   fps=QComboBox();fps.addItems(['30 FPS','60 FPS']);fps.setCurrentIndex(0 if view.get('fps',60)==30 else 1);dform.addRow('Refresh rate',fps)
-  if index==0:
-   for tab_index in range(1,tabs.count()):tabs.setTabVisible(tab_index,False)
+  for tab_index in range(tabs.count()):tabs.setTabVisible(tab_index,tab_index==index)
   tabs.setCurrentIndex(index)
   mode=QComboBox();mode.addItems(['Automatic game effects','Manual static colour','Off (release control)','Chroma — audio reactive'])
   mode.setCurrentIndex({'auto':0,'manual':1,'off':2,'chroma':3}.get(profile.get('mode'),0 if legacy.get('rgb_enabled',False) else 2));form.addRow('Lighting mode',mode)
