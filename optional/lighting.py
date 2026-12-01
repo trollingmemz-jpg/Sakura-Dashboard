@@ -129,9 +129,18 @@ class DropAccent:
         age=now-self.started
         return 1. if 0<=age<=.055 else math.exp(-(age-.055)/.105) if 0<age<.5 else 0.
 
+def music_brightness_gain(bars,bass,previous,dt):
+    loudness=max(math.sqrt(sum(float(v)**2 for v in bars)/max(1,len(bars))),bass*.68)
+    if loudness<.045:target=0.
+    else:
+        level=max(0.,min(1.,(loudness-.045)/.55));level=level*level*(3-2*level)
+        target=.48+.52*level
+    tau=.055 if target>previous else .30
+    return previous+(target-previous)*(1-math.exp(-max(.001,min(.1,dt))/tau))
+
 def apply_drop_accent(values,base,brightness,amount):
     if amount<=0:return values
-    target=[round((c+(255-c)*.25)*max(0.,min(100.,brightness))/100) for c in base]
+    target=[round(c*max(0.,min(100.,brightness))/100) for c in base]
     return [tuple(max(0,min(255,round(v+max(0,t-v)*amount))) for v,t in zip(rgb,target)) for rgb in values]
 
 def lighting_bass_level(bars,measured=None):
@@ -602,7 +611,7 @@ def main():
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
         write_ms={};maintenance_ms=0.
-        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];dynamic_waves=[];dynamic_speed=1.;dynamic_at=None;ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.;drop_accent=DropAccent()
+        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];dynamic_waves=[];dynamic_speed=1.;dynamic_at=None;ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.;drop_accent=DropAccent();music_gain=0.;music_gain_at=None
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic()
             if studio_socket:
@@ -615,7 +624,7 @@ def main():
             studio_fresh=isinstance(studio_packet,dict) and studio_packet.get('active') is True and type(studio_packet.get('time')) in (int,float) and 0<=now-studio_packet['time']<=.5
             deadline=now+(1/rate if headless else 1/30 if transitions or studio_fresh else .12)
             if not state['active'] or not released():
-                studio_was_active=False;drop_accent.reset()
+                studio_was_active=False;drop_accent.reset();music_gain=0.;music_gain_at=None
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or native or last:disconnect()
                 if mouse_client:disconnect_mouse()
@@ -708,6 +717,8 @@ def main():
             if chroma:
                 bars=chroma[1];meta=chroma[2];rate=meta['rate'];duration=meta['ripple_duration'];effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
                 drop_hit=drop_accent.update(bars,meta.get('bass_energy',0.),now)
+                dt=1/max(1,rate) if music_gain_at is None else now-music_gain_at;music_gain_at=now
+                music_gain=music_brightness_gain(bars,meta.get('bass_energy',0.),music_gain,dt)
                 bass=max(sum(bars[:12])/12,meta.get('bass_energy',0.)*.65);energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
                 # Centre ripple responds to concentrated low-end energy as well
                 # as attacks; sustained bass can emit a spaced train of waves.
@@ -740,7 +751,7 @@ def main():
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
             if chroma is None:
-                drop_accent.reset();ripples.clear();dynamic_waves.clear();dynamic_at=None;beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
+                drop_accent.reset();music_gain=0.;music_gain_at=None;ripples.clear();dynamic_waves.clear();dynamic_at=None;beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
             counts={k:(1 if k=='mouse' else len(devices[k].leds)) for k in rows if k=='mouse' or k in devices}
             if counts!=path_inventory:
                 try:save(CONFIG/'path-devices.json',counts);path_inventory=counts
@@ -790,7 +801,8 @@ def main():
                 elif not use_visor:transitions.pop(k,None)
                 previous=blended.get(k,manual);base=target_color if use_visor or phone_override else tuple(a+(b-a)*.35 for a,b in zip(previous,target_color));blended[k]=base
                 effect='Static' if chroma is not None and p['mode']=='Rainbow' else p['mode']
-                power=p['brightness']*multiplier*p[k].get('brightness',100)/100
+                max_power=p['brightness']*multiplier*p[k].get('brightness',100)/100
+                power=max_power*max(music_gain,drop_hit) if chroma is not None else max_power
                 if phone_override:
                     count=1 if k=='mouse' else len(devices[k].leds) if k in devices else 0
                     # Phone brightness is absolute; preserve lock dimming, but bypass media effects.
@@ -814,7 +826,7 @@ def main():
                     values,active=render_visor_stack(transitions[k],values,now,power,visor_positions.get(k))
                     if not active:transitions.pop(k,None)
                 if chroma is not None and k not in previews and not p.get(k,{}).get('mobile_override') and p['mode']!='Blackout' and not state['locked']:
-                    values=apply_drop_accent(values,base,power,drop_hit)
+                    values=apply_drop_accent(values,base,max_power,drop_hit)
                 if k=='keyboard' and cal_zone is not None:
                     values=[(255,255,255) if i in cal_groups[cal_zone] else (0,0,0) for i in range(len(values))]
                 elif k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
