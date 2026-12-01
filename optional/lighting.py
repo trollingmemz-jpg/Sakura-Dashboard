@@ -90,6 +90,20 @@ def read(path,default):
     try: return json.loads(path.read_text())
     except (OSError,ValueError): return default
 def released(): return read(SYNC,{}).get('mode')=='off'
+
+def studio_frames(packet,counts,now=None):
+    """Accept only fresh, bounded RGB frames matching discovered LED counts."""
+    now=time.monotonic() if now is None else now
+    if not isinstance(packet,dict) or packet.get('active') is not True:return {}
+    stamp=packet.get('time');token=packet.get('token')
+    if not isinstance(token,str) or not re.fullmatch(r'[0-9a-f]{32}',token) or type(stamp) not in (int,float) or not 0<=now-stamp<=.5:return {}
+    frames=packet.get('frames')
+    if not isinstance(frames,dict):return {}
+    out={}
+    for key,values in frames.items():
+        if key not in ('keyboard','mouse','ram1','ram2') or not isinstance(values,list) or not 0<len(values)<=512 or len(values)!=counts.get(key):continue
+        if all(isinstance(rgb,list) and len(rgb)==3 and all(type(v) is int and 0<=v<=255 for v in rgb) for rgb in values):out[key]=[tuple(rgb) for rgb in values]
+    return out
 def save(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(data,indent=2)); tmp.replace(path)
@@ -410,6 +424,12 @@ def main():
         except OSError:
             if receiver:receiver.close()
             receiver=None
+    studio_socket=None;studio_path=CONFIG/'studio-preview.sock'
+    try:
+        studio_path.unlink(missing_ok=True);studio_socket=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);studio_socket.bind(str(studio_path));studio_path.chmod(0o600);studio_socket.setblocking(False)
+    except OSError:
+        if studio_socket:studio_socket.close()
+        studio_socket=None
     win=QWidget(); win.setWindowTitle('Sakura Lighting'); win.resize(720,540)
     win.setStyleSheet('QWidget{background:#19141f;color:#f4e5f1;font-size:14px} QPushButton,QComboBox{background:#38283f;border:1px solid #59415c;border-radius:8px;padding:10px} QPushButton:hover{background:#56334e} QPushButton:disabled{color:#817683} QSlider::groove:horizontal{height:6px;background:#514052;border-radius:3px} QSlider::handle:horizontal{background:#f478d7;width:16px;margin:-5px 0;border-radius:8px}')
     layout=QVBoxLayout(win);layout.setContentsMargins(28,24,28,24);layout.setSpacing(14)
@@ -515,10 +535,20 @@ def main():
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
         write_ms={};maintenance_ms=0.
-        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
+        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.
         while not halt.wait(max(0.,deadline-time.monotonic())):
-            now=time.monotonic();deadline=now+(1/rate if headless else 1/30 if transitions else .12)
+            now=time.monotonic()
+            if studio_socket:
+                for _ in range(32):
+                    try:incoming=json.loads(studio_socket.recv(65536))
+                    except (BlockingIOError,OSError):break
+                    except ValueError:continue
+                    if isinstance(incoming,dict):studio_packet=incoming
+            now=time.monotonic()
+            studio_fresh=isinstance(studio_packet,dict) and studio_packet.get('active') is True and type(studio_packet.get('time')) in (int,float) and 0<=now-studio_packet['time']<=.5
+            deadline=now+(1/rate if headless else 1/30 if transitions or studio_fresh else .12)
             if not state['active'] or not released():
+                studio_was_active=False
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or native or last:disconnect()
                 if mouse_client:disconnect_mouse()
@@ -652,16 +682,19 @@ def main():
             if canvas_layout!=visor_layout_cache or enabled_counts!=visor_counts_cache:
                 visor_positions=canvas_positions(canvas_layout,enabled_counts);visor_layout_cache=canvas_layout;visor_counts_cache=enabled_counts.copy()
             travel=visor_duration(canvas_layout)
+            previews=studio_frames(studio_packet,enabled_counts,now) if not state['locked'] else {}
+            if bool(previews)!=studio_was_active:
+                transitions.clear();targets.clear();blended.clear();challenge.cancel();studio_was_active=bool(previews)
             path_positions=build_light_path(path_segments,enabled_counts) if effect_name=='Custom path' else ripple_canvas_positions(canvas_layout,enabled_counts) if effect_name=='Canvas ripple' else {}
             calibration=read(CONFIG/'visor-calibration-request.json',{})
             cal_zone=None
-            if isinstance(calibration,dict) and isinstance(calibration.get('token'),str) and type(calibration.get('zone')) is int and 0<=calibration['zone']<10 and isinstance(calibration.get('expires'),(int,float)) and time.time()<calibration['expires']<=time.time()+5 and not state['locked'] and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices:
+            if not previews and isinstance(calibration,dict) and isinstance(calibration.get('token'),str) and type(calibration.get('zone')) is int and 0<=calibration['zone']<10 and isinstance(calibration.get('expires'),(int,float)) and time.time()<calibration['expires']<=time.time()+5 and not state['locked'] and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices:
                 cal_zone=calibration['zone']
                 cal_groups=challenge_zones(devices['keyboard'])
                 if not cal_groups:
                     save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,error='Unsupported SDK LED mapping; no calibration writes sent'))
                     cal_zone=None
-            challenge_enabled=bool(cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and not p.get('keyboard',{}).get('mobile_override') and 'keyboard' in devices)
+            challenge_enabled=bool(not previews and cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and not p.get('keyboard',{}).get('mobile_override') and 'keyboard' in devices)
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
                 # Ignore duplicate transport observations of the same skip.
@@ -698,6 +731,8 @@ def main():
                     else:values=reactive_frame(base,bars,k,count,power,effect_name,palette,now-beat_at,now,ripples,duration)
                 else:
                     rgb=frame(base,effect,power,now);values=[rgb]*(1 if k=='mouse' else len(devices[k].leds) if k in devices else 0)
+                if k in previews:
+                    values=previews[k];transitions.pop(k,None)
                 if not values:continue
                 if k in transitions:
                     started,old_values,direction=transitions[k];progress=(now-started)/travel
@@ -747,6 +782,10 @@ def main():
             state['backend_mode']='Sakura RGB Engine' if native_mode else 'Legacy drivers'
             state['backends']={k:('Sakura RGB Engine' if native_mode else ('OpenRGB :6742' if mouse_device is not None else 'CKB-Next') if k=='mouse' else 'OpenRGB :6743') for k in last if (not groups or k in actual_stats) and p.get(k,{}).get('enabled') and (k in devices or (k=='mouse' and not native_mode))}
             state['challenge']=challenge.public_status() if challenge_enabled else {}
+            if studio_fresh and now-studio_status_at>=.25:
+                studio_status_at=now
+                try:save(CONFIG/'studio-preview-status.json',dict(token=studio_packet.get('token'),heartbeat=time.time(),devices=[k for k in previews if k in state['backends']]))
+                except OSError:pass
             state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+((' | Mobile manual: '+', '.join(k for k in rows if p.get(k,{}).get('mobile_override'))) if any(p.get(k,{}).get('mobile_override') for k in rows) else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
             if native_mode:
                 state['status']+=' | Verification: '+verification+(' (minimal: '+', '.join(sorted(minimal_devices))+')' if minimal_devices else '')+' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'+(' | Device FPS: '+', '.join(k+' '+format(v[2],'.0f') for k,v in actual_stats.items()) if groups else '')
@@ -755,6 +794,8 @@ def main():
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     def close():
         halt.set();state['active']=False;mobile_status.unlink(missing_ok=True)
+        if studio_socket:studio_socket.close();studio_path.unlink(missing_ok=True)
+        (CONFIG/'studio-preview-status.json').unlink(missing_ok=True)
         if headless:
             (CONFIG/'visualiser-status.json').unlink(missing_ok=True)
             if receiver:receiver.close();socket_path.unlink(missing_ok=True)
