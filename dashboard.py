@@ -371,6 +371,12 @@ class Dashboard(QWidget):
  def command(self,action,**data):
   if action in ('play','pause','previous','next') and self.selected_local_media():self.media.submit(action)
   else:self.connect.submit(action,**data)
+ def spotify_device_label(self):
+  device=self.player.get('device') or {}
+  if device.get('name'):return str(device['name'])
+  active=next((x for x in self.devices if x.get('is_active') and x.get('name')),None)
+  if active:return str(active['name'])
+  return 'Spotify devices'
  def open_player(self):
   dlg=InlinePanel(self);dlg.setWindowTitle('Connections / Spotify');layout=QFormLayout(dlg)
   hint=QLabel('Local playback works without an account. Remote Spotify devices and automatic playlists require Premium.');hint.setWordWrap(True);layout.addRow(hint)
@@ -721,6 +727,8 @@ class Dashboard(QWidget):
   text(70,40,900,55,'桜  /  SAKURA',23,self.accent,500)
   with self.editor.section(p,'clock',QRectF(1300,14,550,76)):
    text(1300,14,550,76,time.strftime('%H:%M'),46)
+  with self.editor.section(p,'date',QRectF(1300,89,550,38)):
+   text(1300,89,550,38,time.strftime('%A  •  %d %B'),16,'#a982b5')
   with self.editor.section(p,'artwork',QRectF(70,125,255,255)) as artwork_map:
    draw_square_art(p,QRectF(70,125,255,255),self.art)
   title,artist=self.now_playing()
@@ -735,7 +743,7 @@ class Dashboard(QWidget):
     p.drawRoundedRect(QRectF(470,347,7,26),2,2);p.drawRoundedRect(QRectF(484,347,7,26),2,2)
    else:
     path=QPainterPath();path.moveTo(470,345);path.lineTo(495,360);path.lineTo(470,375);path.closeSubpath();p.drawPath(path)
-   text(615,330,565,60,(self.player.get('device') or {}).get('name','Spotify devices'),18,self.accent)
+   text(615,330,565,60,self.spotify_device_label(),18,self.accent)
   self.hit_regions={a:playback_map.mapRect(QRectF(*r)) for a,r in [('previous',(365,330,70,60)),('toggle',(445,330,70,60)),('next',(525,330,70,60)),('connections',(615,330,565,60))]}
   lyrics=getattr(self,'lyrics_window',None)
   notice_active=(self.notifications.visible() or self.editor.active) and not self.editor.has_custom('notifications')
@@ -762,7 +770,6 @@ class Dashboard(QWidget):
   accent='#F01886' if sync.get('combat') else '#B36CFF' if sync.get('scanning') else '#F478D7'
   if self.updater.asset:text(70,645,1100,35,'Update available — open System',13,self.accent)
   elif not sync:text(70,645,1100,35,'Game Sync offline',13,'#a982b5')
-  text(1300,640,470,45,time.strftime('%A  •  %d %B'),16,'#a982b5')
   p.save();p.resetTransform()
   bx,by,br=self.wide_blossom_geometry()
   self.settings_hit=paint_settings_petal(p,bx,by,br,self.accent)
