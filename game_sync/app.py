@@ -137,7 +137,7 @@ class Window(QMainWindow):
   self.rgb_enabled=QCheckBox('Synchronise physical RGB');self.rgb_enabled.setChecked(self.cfg.get('rgb_enabled',False));form.addRow(self.rgb_enabled)
   self.rgb_keyboard=QCheckBox('Keyboard');self.rgb_keyboard.setChecked(self.cfg.get('rgb_keyboard',True));form.addRow(self.rgb_keyboard)
   self.rgb_ram=QCheckBox('RAM');self.rgb_ram.setChecked(self.cfg.get('rgb_ram',True));form.addRow(self.rgb_ram)
-  self.rgb_mouse=QCheckBox('Harpoon mouse');self.rgb_mouse.setChecked(self.cfg.get('rgb_mouse',True));form.addRow(self.rgb_mouse)
+  self.rgb_mouse=QCheckBox('Mouse');self.rgb_mouse.setChecked(self.cfg.get('rgb_mouse',True));form.addRow(self.rgb_mouse)
   self.rgb_status=QLabel('RGB sync off');self.rgb_status.setWordWrap(True);form.addRow(self.rgb_status);self.rgb_sync.report.connect(self.rgb_status.setText)
   self.rgb_timer=QTimer(self);self.rgb_timer.timeout.connect(self.refresh_rgb);self.rgb_timer.start(250)
   self.hud_enabled=QCheckBox('Show combat overlay');self.hud_enabled.setChecked(self.cfg.get('hud_enabled',True));form.addRow(self.hud_enabled)
@@ -175,6 +175,8 @@ class Window(QMainWindow):
    profile={}
    if isinstance(raw,dict) and raw.get('mode') in ('auto','manual','off','chroma'):
     profile['mode']=raw['mode'];profile['native_hid']=raw.get('native_hid') is True
+    backend=raw.get('backend');profile['backend']=backend if backend in ('native','icue','openrgb') else ('native' if profile['native_hid'] else 'openrgb')
+    profile['mousemat']=bool(raw.get('mousemat',False))
     profile['brightness']=max(0,min(100,int(raw.get('brightness',100))))
     for key in ('idle','scanning','combat','manual'):
      color=raw.get(key)
