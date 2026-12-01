@@ -1,6 +1,10 @@
 """Check official GitHub beta releases and download only verified installer assets."""
-import json,urllib.request,urllib.parse,threading,hashlib,os,re,subprocess
+import json,urllib.request,urllib.parse,threading,hashlib,os,re,subprocess,ssl
+import truststore
 from pathlib import Path
+def updater_tls_context():
+ return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
 class Updater:
  def __init__(self,root):
   self.root=Path(root);self.status='Checking for updates…';self.asset=None;self.ready=None;self.busy=False
@@ -13,7 +17,7 @@ class Updater:
  def _check(self):
   try:
    req=urllib.request.Request('https://api.github.com/repos/trollingmemz-jpg/Sakura-Dashboard/releases?per_page=30',headers={'User-Agent':'Sakura-Windows'})
-   with urllib.request.urlopen(req,timeout=15) as r:releases=json.load(r)
+   with urllib.request.urlopen(req,timeout=15,context=updater_tls_context()) as r:releases=json.load(r)
    options=[]
    for release in releases:
     m=re.fullmatch(r'windows-beta-(\d+)',release.get('tag_name',''))
@@ -36,7 +40,7 @@ class Updater:
    asset=self.asset;url=asset['browser_download_url']
    if not url.startswith('https://github.com/trollingmemz-jpg/Sakura-Dashboard/releases/download/'):raise ValueError('Unexpected download source')
    digest=hashlib.sha256();total=0;size=int(asset['size'])
-   with urllib.request.urlopen(url,timeout=30) as r,open(tmp,'wb') as f:
+   with urllib.request.urlopen(url,timeout=30,context=updater_tls_context()) as r,open(tmp,'wb') as f:
     while True:
      data=r.read(1024*1024)
      if not data:break
