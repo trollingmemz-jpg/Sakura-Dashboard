@@ -61,6 +61,11 @@ def main():
      socket.abort()
      del socket
      assert QSslSocket.supportsSsl(), "Qt TLS backend is unavailable"
+    mark('Updater certificate verification')
+    import ssl
+    from windows_update import updater_tls_context
+    ctx=updater_tls_context()
+    assert ctx.verify_mode==ssl.CERT_REQUIRED and ctx.check_hostname
     mark('Remaining module imports')
     import bloom,layout_editor,desktop_notifications,live_lyrics,responsive_layout,windows_notifications
     mark('Explicit Qt widget teardown')
