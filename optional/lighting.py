@@ -123,7 +123,7 @@ def chroma_data(now=None,data=None):
         palette=[]
         for c in data.get('palette',[])[:4]:
             if isinstance(c,str) and len(c)==7 and c.startswith('#'):palette.append(tuple(int(c[i:i+2],16) for i in (1,3,5)))
-        return rgb,bars,dict(effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
+        return rgb,bars,dict(effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
 def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None,duration=.75):
     def level(lo,hi):
@@ -136,25 +136,9 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
         return [rgb(max(level(0,12)*.35,max(0.,1-abs(i/max(1,count-1)-beat_age*2.5)*5)*max(0.,1-beat_age))) for i in range(count)]
     if effect=='Centre ripple':
         waves=((now-beat_age,1.),) if ripples is None else ripples
-        result=[]
-        for i in range(count):
-            x=abs(i/max(1,count-1)-.5) if count>1 else 0.
-            combined=0.
-            for started,strength in waves:
-                age=now-started
-                if age<0 or age>=duration+.1:continue
-                width=max(.055+.02*strength, .8/max(1,count-1)) if count>1 else .12
-                # Symmetric wavefronts travel at constant speed from the centre.
-                front=.5*age/duration
-                pulse=max(0.,1-abs(x-front)/width)
-                pulse=pulse*pulse*(3-2*pulse)
-                attack=min(1.,age/.075)
-                attack=attack*attack*(3-2*attack)
-                release=min(1.,max(0.,(duration+.1-age)/.10))
-                amount=pulse*strength*attack*release
-                combined=max(combined,amount)
-            result.append(tuple(round(c*brightness/100*combined) for c in base))
-        return result
+        # One normalized two-sided wave, with a soft crest and trailing glow.
+        positions={i:[abs(i/max(1,count-1)-.5)*2 if count>1 else 0.] for i in range(count)}
+        return path_ripple_frame(base,count,brightness,positions,waves,now,duration)
     if effect=='Album palette' and palette:
         return [rgb(level(i*80//count,max(i*80//count+1,(i+1)*80//count)),palette[min(len(palette)-1,i*len(palette)//count)]) for i in range(count)]
     if key=='mouse':return [rgb(level(0,12))]
@@ -225,14 +209,11 @@ def ripple_canvas_positions(layout,counts):
         custom=item.get('points',{})
         if not isinstance(custom,dict):custom={}
         for i in range(n):
-            if k=='keyboard':
-                cols=max(1,math.ceil(n/5));rows=math.ceil(n/cols)
-                u=(i%cols+.5)/cols;v=(i//cols+.5)/rows
-            else:u=.5;v=(i+.5)/n
+            u,v=canvas_led_point(k,i,n)
             try:u,v=map(float,custom.get(str(i),[u,v]))
             except (ValueError,TypeError):pass
             dx=(u-.5)*w;dy=(v-.5)*h
-            px=x+w/2+dx*cs-dy*sn;py=y+h/2+dx*sn+dy*cs
+            px=x+w/2+dx*cs-dy*(600/900)*sn;py=y+h/2+dx*(900/600)*sn+dy*cs
             points.setdefault(k,{})[i]=math.hypot((px-ox)*1.5,py-oy)
     far=max((d for p in points.values() for d in p.values()),default=1.)
     return {k:{i:[d/max(.15,far)] for i,d in p.items()} for k,p in points.items()}
@@ -263,20 +244,48 @@ def build_light_path(segments,counts):
         offset+=w
     return positions
 
+def ripple_lifetime(duration):
+    return duration+max(.18,duration*.35)
+
+def paced_ripple_update(waves,bars,dt,duration,speed):
+    dt=max(0.,min(.1,dt))
+    loudness=math.sqrt(sum(v*v for v in bars)/max(1,len(bars)))
+    target=.55+2.1*min(1.,loudness/.65)
+    speed+=(target-speed)*(1-math.exp(-dt/.18))
+    return [(phase+dt*speed/duration,power) for phase,power in waves if phase*duration<ripple_lifetime(duration)],speed
+
+def ripple_sample(x,age,duration,strength,width):
+    lifetime=ripple_lifetime(duration)
+    if not 0<=age<lifetime:return 0.,0.
+    front=age/duration
+    distance=x-front
+    # Narrow, soft leading edge; a wider tail lingers behind the crest.
+    sigma=width*(1.9 if distance<0 else .75)
+    shape=math.exp(-.5*(distance/max(.01,sigma))**2)
+    attack=min(1.,age/.065);release=min(1.,max(0.,(lifetime-age)/max(.12,duration*.25)))
+    envelope=(attack*attack*(3-2*attack))*(release*release*(3-2*release))
+    energy=max(0.,min(1.,shape*strength*envelope))
+    crest=energy*math.exp(-.5*(distance/max(.02,width*.55))**2)
+    return energy,crest
+
 def path_ripple_frame(base,count,brightness,positions,waves,now,duration=.75):
     values=[(0,0,0)]*count
+    levels=[0.]*count;crests=[0.]*count
+    width=max(.12,min(.24,1.1/max(1,count-1)))
     for started,strength in waves:
         age=now-started
-        if not 0<=age<duration+.1:continue
-        front=age/duration
-        attack=min(1.,age/.075);attack=attack*attack*(3-2*attack)
-        release=min(1.,max(0.,(duration+.1-age)/.10))
-        width=.07+.025*strength
+        if not 0<=age<ripple_lifetime(duration):continue
         for i,points in positions.items():
             if not 0<=i<count:continue
-            pulse=max(max(0.,1-abs(x-front)/width) for x in points)
-            amount=pulse*pulse*(3-2*pulse)*strength*attack*release
-            values[i]=tuple(max(old,round(c*brightness/100*amount)) for old,c in zip(values[i],base))
+            samples=[ripple_sample(x,age,duration,strength,width) for x in points]
+            if not samples:continue
+            amount=max(v[0] for v in samples);crest=max(v[1] for v in samples)
+            levels[i]=1-(1-levels[i])*(1-amount)
+            crests[i]=max(crests[i],crest)
+    for i,(energy,crest) in enumerate(zip(levels,crests)):
+        # Keep the chosen hue; only the very centre of the crest is softly illuminated.
+        glow=.18*crest
+        values[i]=tuple(round((c+(255-c)*glow)*brightness/100*energy) for c in base)
     return values
 
 def visor_frame(old,new,progress,brightness,direction=1,positions=None):
@@ -297,6 +306,31 @@ def visor_frame(old,new,progress,brightness,direction=1,positions=None):
         ceiling=max(max(a),max(b),min(255,brightness*2.55))
         result.append(tuple(max(0,min(255,round(v+(ceiling-v)*edge))) for v in base))
     return result
+def enqueue_visor(stack,old,target,now,duration,direction):
+    """Append rather than resetting an in-flight sweep."""
+    if not stack or len(stack['base'])!=len(target):
+        stack={'base':list(old),'waves':[]}
+    stack['waves'].append(dict(start=now,duration=duration,direction=direction,target=list(target)))
+    # Bound pathological rapid artwork churn without restarting newer waves.
+    if len(stack['waves'])>32:
+        stack['base']=stack['waves'].pop(0)['target']
+    return stack
+
+def render_visor_stack(stack,target,now,brightness,positions=None):
+    if not stack or not stack['waves'] or len(stack['base'])!=len(target):return target,False
+    waves=stack['waves'];waves[-1]['target']=list(target)
+    # A completed newer sweep supersedes all earlier layers.
+    completed=-1
+    for i,wave in enumerate(waves):
+        if now-wave['start']>=wave['duration']:completed=i
+    if completed>=0:
+        stack['base']=waves[completed]['target'];del waves[:completed+1]
+    values=stack['base']
+    for wave in waves:
+        progress=(now-wave['start'])/wave['duration']
+        values=visor_frame(values,wave['target'],progress,brightness,wave['direction'],positions)
+    return (values,True) if waves else (target,False)
+
 # Physical K55 CORE zones: OpenLinkHub database/keyboard/k55core.json.
 # SDK LEDData.value is the physical key ID (OpenLinkHub k55core.go).
 ZONE_IDS=[[1,23,24,44,65,81,98],[2,3,25,26,45,46,66,67,82,83,99,100],[4,5,27,28,47,48,49,68,69,70,84,85,101],[6,7,29,30,50,51,71,72,86,87,102],[8,9,31,32,33,52,53,73,74,88,89,103],[10,11,34,35,54,55,75,76,90,91,104,105],[12,13,36,56,57,77,92,106,107],[14,15,16,37,38,39,58,59,60,93,108,109,110],[40,41,61,62,78,79,94,95,111],[42,43,63,64,80,96,97,112]]
@@ -535,7 +569,7 @@ def main():
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
         write_ms={};maintenance_ms=0.
-        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.
+        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];dynamic_waves=[];dynamic_speed=1.;dynamic_at=None;ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic()
             if studio_socket:
@@ -552,7 +586,7 @@ def main():
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or native or last:disconnect()
                 if mouse_client:disconnect_mouse()
-                state['backends']={};state['backend_mode']='Released';state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
+                state['backends']={};state['backend_mode']='Released';state['challenge']={};blended.clear();transitions.clear();targets.clear();consumed_commands.clear();challenge.cancel();ripples.clear();dynamic_waves.clear();dynamic_at=None;beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
                 continue
             p=state['profile'];errors=[]
             if previous_frame:fps=.85*fps+.15/max(.001,now-previous_frame) if fps else 1/max(.001,now-previous_frame)
@@ -643,7 +677,7 @@ def main():
                 bass=sum(bars[:12])/12;energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
                 # Centre ripple responds to concentrated low-end energy as well
                 # as attacks; sustained bass can emit a spaced train of waves.
-                if effect_name in ('Centre ripple','Custom path','Canvas ripple'):
+                if effect_name in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple'):
                     # Spectrum bands are logarithmic, starting at 40 Hz.
                     # Compare approximate linear amplitudes, not log-display heights.
                     low=max(bars[:14],default=0.)  # approximately 40–114 Hz
@@ -660,16 +694,22 @@ def main():
                 else:
                     trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
                     strength=max(0.,min(1.,bass/max(.45,gain_peak)))
+                if effect_name=='Volume-paced ripple':
+                    # Integrate wave phase so changing audio level changes velocity, not position.
+                    dt=0. if dynamic_at is None else max(0.,min(.1,now-dynamic_at));dynamic_at=now
+                    dynamic_waves,dynamic_speed=paced_ripple_update(dynamic_waves,bars,dt,duration,dynamic_speed)
+                    if trigger:dynamic_waves.append((0.,strength));dynamic_waves=dynamic_waves[-12:]
+                else:dynamic_waves.clear();dynamic_at=None
                 if trigger:
                     beat_at=now
                     ripples.append((now,strength))
                     ripples=ripples[-12:]
-                ripples=[wave for wave in ripples if now-wave[0]<duration+.1]
+                ripples=[wave for wave in ripples if now-wave[0]<ripple_lifetime(duration)]
                 bass_avg+=.04*(bass-bass_avg)
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
             if chroma is None:
-                ripples.clear();beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
+                ripples.clear();dynamic_waves.clear();dynamic_at=None;beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
             counts={k:(1 if k=='mouse' else len(devices[k].leds)) for k in rows if k=='mouse' or k in devices}
             if counts!=path_inventory:
                 try:save(CONFIG/'path-devices.json',counts);path_inventory=counts
@@ -685,7 +725,7 @@ def main():
             previews=studio_frames(studio_packet,enabled_counts,now) if not state['locked'] else {}
             if bool(previews)!=studio_was_active:
                 transitions.clear();targets.clear();blended.clear();challenge.cancel();studio_was_active=bool(previews)
-            path_positions=build_light_path(path_segments,enabled_counts) if effect_name=='Custom path' else ripple_canvas_positions(canvas_layout,enabled_counts) if effect_name=='Canvas ripple' else {}
+            path_positions=build_light_path(path_segments,enabled_counts) if effect_name=='Custom path' else ripple_canvas_positions(canvas_layout,enabled_counts) if effect_name in ('Canvas ripple','Volume-paced ripple') else {}
             calibration=read(CONFIG/'visor-calibration-request.json',{})
             cal_zone=None
             if not previews and isinstance(calibration,dict) and isinstance(calibration.get('token'),str) and type(calibration.get('zone')) is int and 0<=calibration['zone']<10 and isinstance(calibration.get('expires'),(int,float)) and time.time()<calibration['expires']<=time.time()+5 and not state['locked'] and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices:
@@ -694,7 +734,7 @@ def main():
                 if not cal_groups:
                     save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,error='Unsupported SDK LED mapping; no calibration writes sent'))
                     cal_zone=None
-            challenge_enabled=bool(not previews and cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and not p.get('keyboard',{}).get('mobile_override') and 'keyboard' in devices)
+            challenge_enabled=bool(not previews and cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and not p.get('keyboard',{}).get('mobile_override') and 'keyboard' in devices)
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
                 # Ignore duplicate transport observations of the same skip.
@@ -708,13 +748,14 @@ def main():
                     if k in outputs:outputs[k].discard(k);last.pop(k,None)
                     continue
                 h=p[k]['color'];manual=tuple(int(h[i:i+2],16) for i in (1,3,5));phone_override=bool(p[k].get('mobile_override'));target_color=chroma[0] if chroma is not None and not phone_override else manual
-                use_visor=not phone_override and (meta.get('visor',True) if chroma is not None else p.get('visor',True)) and p['mode'] not in ('Blackout','Rainbow') and effect_name not in ('Centre ripple','Custom path','Canvas ripple')
+                use_visor=not phone_override and (meta.get('visor',True) if chroma is not None else p.get('visor',True)) and p['mode'] not in ('Blackout','Rainbow') and effect_name not in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple')
                 old_target=targets.get(k);targets[k]=target_color
+                pending_visor=None
                 if use_visor and old_target is not None and old_target!=target_color and k in last:
                     # Artwork can briefly disappear or change multiple times during a skip.
                     # Keep the requested direction for the whole artwork settling window.
                     direction=meta['direction'] if chroma is not None and 0<=time.time()-meta['command_at']<30 else 1
-                    transitions[k]=(now,last[k],direction)
+                    pending_visor=direction
                 elif not use_visor:transitions.pop(k,None)
                 previous=blended.get(k,manual);base=target_color if use_visor or phone_override else tuple(a+(b-a)*.35 for a,b in zip(previous,target_color));blended[k]=base
                 effect='Static' if chroma is not None and p['mode']=='Rainbow' else p['mode']
@@ -727,17 +768,20 @@ def main():
                     count=1 if k=='mouse' else len(devices[k].leds) if k in devices else 0
                     if not count:continue
                     if p['mode']=='Blackout':values=[(0,0,0)]*count
-                    elif effect_name in ('Custom path','Canvas ripple'):values=path_ripple_frame(base,count,power,path_positions.get(k,{}),ripples,now,duration)
+                    elif effect_name in ('Custom path','Canvas ripple','Volume-paced ripple'):
+                        waves=[(now-phase*duration,strength) for phase,strength in dynamic_waves] if effect_name=='Volume-paced ripple' else ripples
+                        values=path_ripple_frame(base,count,power,path_positions.get(k,{}),waves,now,duration)
                     else:values=reactive_frame(base,bars,k,count,power,effect_name,palette,now-beat_at,now,ripples,duration)
                 else:
                     rgb=frame(base,effect,power,now);values=[rgb]*(1 if k=='mouse' else len(devices[k].leds) if k in devices else 0)
                 if k in previews:
-                    values=previews[k];transitions.pop(k,None)
+                    values=previews[k];transitions.pop(k,None);pending_visor=None
                 if not values:continue
+                if pending_visor is not None:
+                    transitions[k]=enqueue_visor(transitions.get(k),last[k],values,now,travel,pending_visor)
                 if k in transitions:
-                    started,old_values,direction=transitions[k];progress=(now-started)/travel
-                    if progress>=1 or len(old_values)!=len(values):transitions.pop(k,None)
-                    else:values=visor_frame(old_values,values,progress,power,direction,visor_positions.get(k))
+                    values,active=render_visor_stack(transitions[k],values,now,power,visor_positions.get(k))
+                    if not active:transitions.pop(k,None)
                 if k=='keyboard' and cal_zone is not None:
                     values=[(255,255,255) if i in cal_groups[cal_zone] else (0,0,0) for i in range(len(values))]
                 elif k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
