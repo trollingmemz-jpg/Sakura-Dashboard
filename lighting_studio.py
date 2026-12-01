@@ -6,13 +6,26 @@ from PySide6.QtGui import QColor,QPainter,QPen,QBrush,QFont
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QLabel,QPushButton,QComboBox,QDoubleSpinBox,
     QSpinBox,QCheckBox,QGraphicsView,QGraphicsScene,QGraphicsRectItem,QGraphicsEllipseItem,QGraphicsItem,
     QGraphicsSimpleTextItem,QDialogButtonBox,QMessageBox,QScrollArea,QWidget)
-from optional.lighting import canvas_positions,canvas_led_point,visor_frame,visor_duration
+from optional.lighting import canvas_positions,canvas_led_point,visor_duration
 
 WIDTH,HEIGHT=900,600
 DEFAULTS={'keyboard':[.10,.55,.62,.22,0],'mouse':[.79,.54,.10,.22,0],
           'ram1':[.68,.13,.045,.30,0],'ram2':[.76,.13,.045,.30,0]}
 NAMES={'keyboard':'Keyboard','mouse':'Mouse','ram1':'DIMM 1','ram2':'DIMM 2'}
 FALLBACK={'keyboard':10,'mouse':1,'ram1':10,'ram2':10}
+
+def visor_highlight(base,progress,positions,direction=1):
+    """A moving bright band, leaving the original colour on both sides."""
+    t=max(0.,min(1.,progress))
+    if t==0 or t==1:return [base]*len(positions)
+    front=-.14+1.28*(1-math.cos(math.pi*t))/2
+    result=[]
+    for x in positions:
+        if direction<0:x=1-x
+        amount=max(0.,1-abs(x-front)/.12)
+        amount=amount*amount*(3-2*amount)
+        result.append(tuple(round(v+(255-v)*amount) for v in base))
+    return result
 
 def read(path,default):
     try:return json.loads(path.read_text())
@@ -187,18 +200,30 @@ def open_studio(parent,root=None):
     for spin in (width,height,angle):spin.valueChanged.connect(resize_device)
     zx.valueChanged.connect(move_zone);zy.valueChanged.connect(move_zone)
     reset.clicked.connect(reset_layout);reset_zones.clicked.connect(clear_zones);select_device()
+    # Capture the user's current lighting colour before the preview takes over.
+    profile=read(root/'mobile-status.json',{})
+    if not isinstance(profile,dict) or not profile:profile=read(root/'profile.json',{})
+    if not isinstance(profile,dict):profile={}
+    chroma=bool(getattr(parent,'display_options',{}).get('hardware_visualiser',False))
+    theme=parent.theme_target() if hasattr(parent,'theme_target') else QColor('#f478d7')
+    originals={}
+    for k in devices:
+        d=profile.get(k,{});d=d if isinstance(d,dict) else {}
+        c=theme if chroma and not d.get('mobile_override') else QColor(d.get('color',theme.name()))
+        if not c.isValid():c=theme
+        originals[k]=tuple(c.getRgb()[:3])
     started=time.monotonic()
     def animate():
         nonlocal last_status
         elapsed=time.monotonic()-started;travel=duration.value();cycle=travel+.35
         leg=int(elapsed/cycle);progress=min(1,(elapsed%cycle)/travel)
         reverse=direction.currentIndex()==2 or (direction.currentIndex()==0 and leg%2==1)
-        a,b=((244,120,215),(70,100,220)) if reverse else ((70,100,220),(244,120,215))
         coords=canvas_positions(current_layout(),inventory)
         selected=selector.currentData();selected_led=zone.currentData();hardware_frames={}
         for k,item in devices.items():
             bounds=item.sceneBoundingRect();label=labels[k];label.setPos(bounds.center().x()-label.boundingRect().width()/2,max(0,bounds.top()-label.boundingRect().height()-4))
-            values=visor_frame([a]*inventory[k],[b]*inventory[k],progress,100,-1 if reverse else 1,coords.get(k)) if play.isChecked() else [b]*inventory[k]
+            original=originals[k]
+            values=visor_highlight(original,progress,coords.get(k,[.5]*inventory[k]),-1 if reverse else 1) if play.isChecked() else [original]*inventory[k]
             hardware_frames[k]=values
             for i,(dot,rgb) in enumerate(zip(dots[k],values)):
                 dot.setBrush(QBrush(QColor(*rgb)));dot.setPen(QPen(QColor('#ffffff'),1.5) if k==selected and i==selected_led else QPen(Qt.PenStyle.NoPen))
