@@ -17,6 +17,56 @@ class Value(ctypes.Structure):
 class Item(ctypes.Structure):
     _fields_ = [('name', ctypes.c_wchar_p), ('value', Value)]
 
+class AdapterInfo(ctypes.Structure):
+    _fields_ = [('handle', DWORD), ('luid_low', DWORD), ('luid_high', ctypes.c_int32),
+                ('sources', DWORD), ('precise_regions', ctypes.c_int32)]
+
+class EnumAdapters(ctypes.Structure):
+    _fields_ = [('count', DWORD), ('adapters', ctypes.POINTER(AdapterInfo))]
+
+class AdapterPerfData(ctypes.Structure):
+    _fields_ = [('physical_index', DWORD), ('memory_frequency', ctypes.c_uint64),
+                ('max_memory_frequency', ctypes.c_uint64), ('max_memory_frequency_oc', ctypes.c_uint64),
+                ('memory_bandwidth', ctypes.c_uint64), ('pcie_bandwidth', ctypes.c_uint64),
+                ('fan_rpm', DWORD), ('power', DWORD), ('temperature', DWORD),
+                ('power_state', ctypes.c_uint8)]
+
+class QueryAdapterInfo(ctypes.Structure):
+    _fields_ = [('handle', DWORD), ('type', DWORD), ('data', ctypes.c_void_p), ('size', DWORD)]
+
+class CloseAdapter(ctypes.Structure):
+    _fields_ = [('handle', DWORD)]
+
+def read_gpu_temperature():
+    """Return the highest available main GPU sensor reading in Celsius."""
+    gdi = ctypes.WinDLL('gdi32')
+    enum = gdi.D3DKMTEnumAdapters2
+    query = gdi.D3DKMTQueryAdapterInfo
+    close = gdi.D3DKMTCloseAdapter
+    for fn, data_type in ((enum, EnumAdapters), (query, QueryAdapterInfo), (close, CloseAdapter)):
+        fn.argtypes = [ctypes.POINTER(data_type)]
+        fn.restype = ctypes.c_int32
+    request = EnumAdapters()
+    if enum(ctypes.byref(request)) or not 0 < request.count <= 256:
+        return None
+    adapters = (AdapterInfo * request.count)()
+    request.adapters = adapters
+    if enum(ctypes.byref(request)):
+        return None
+    temperatures = []
+    try:
+        for adapter in adapters[:min(request.count, len(adapters))]:
+            perf = AdapterPerfData()
+            # KMTQAITYPE_ADAPTERPERFDATA (62), WDDM 2.4+.
+            info = QueryAdapterInfo(adapter.handle, 62, ctypes.cast(ctypes.pointer(perf), ctypes.c_void_p), ctypes.sizeof(perf))
+            if not query(ctypes.byref(info)) and 0 < perf.temperature <= 1500:
+                temperatures.append(perf.temperature / 10.)
+    finally:
+        for adapter in adapters:
+            if adapter.handle:
+                close(ctypes.byref(CloseAdapter(adapter.handle)))
+    return max(temperatures, default=None)
+
 class GPUStats:
     def __init__(self):
         self.query = None
@@ -24,6 +74,8 @@ class GPUStats:
         self.pdh = None
         self.retry_at = 0.
         self.failures = 0
+        self.temperature = None
+        self.temperature_at = 0.
 
     def _load(self):
         pdh = ctypes.WinDLL('pdh')
@@ -54,6 +106,19 @@ class GPUStats:
         return '—'
 
     def read(self):
+        usage = self._read_utilization()
+        now = time.monotonic()
+        if now >= self.temperature_at:
+            self.temperature_at = now + 3
+            try:
+                self.temperature = read_gpu_temperature()
+            except Exception:
+                self.temperature = None
+        if self.temperature is not None and usage.endswith('%'):
+            return f'{usage[:-1]} / {self.temperature:.0f}°C'
+        return usage
+
+    def _read_utilization(self):
         if time.monotonic() < self.retry_at:
             return '—'
         try:
