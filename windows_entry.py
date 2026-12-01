@@ -17,6 +17,9 @@ def main():
     mark('Dependency imports')
     import PySide6,psutil,numpy,soundcard,cv2,PIL,openrgb,hid
     import rgb_sync,windows_native_rgb
+    from cuesdk import CueSdk
+    mark('Corsair iCUE SDK DLL import')
+    cue_test=CueSdk();del cue_test
     import winrt.windows.foundation,winrt.windows.foundation.collections
     from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
     from winrt.windows.storage.streams import DataReader
