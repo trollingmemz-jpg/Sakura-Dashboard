@@ -1,6 +1,28 @@
-from PySide6.QtCore import Qt,QEventLoop,QEvent,QRect,QPoint
+from PySide6.QtCore import Qt,QEventLoop,QEvent,QRect,QPoint,QTimer
 from PySide6.QtGui import QColor,QPalette,QPainter,QPen
-from PySide6.QtWidgets import QWidget,QVBoxLayout,QLabel,QPushButton,QHBoxLayout,QScrollArea,QLayout
+from PySide6.QtWidgets import QWidget,QVBoxLayout,QLabel,QPushButton,QHBoxLayout,QScrollArea,QLayout,QApplication
+
+def reopen_blossom(host):
+ """Return to the dashboard menu only after the outermost window is dismissed."""
+ while host is not None and not callable(getattr(host,'bloom_menu',None)):
+  host=host.parentWidget()
+ if host is None or getattr(host,'_bloom_return_pending',False):return
+ def ready():
+  try:
+   modal=QApplication.activeModalWidget()
+   return (host.isVisible() and not getattr(host,'_closing_sakura',False)
+           and not getattr(host,'panel_active',False)
+           and not any(panel.isVisible() for panel in host.findChildren(InlinePanel))
+           and (modal is None or not modal.isVisible()))
+  except RuntimeError:return False
+ if not ready():return
+ host._bloom_return_pending=True
+ def show_menu():
+  try:
+   host._bloom_return_pending=False
+   if ready():host.bloom_menu()
+  except RuntimeError:pass
+ QTimer.singleShot(0,show_menu)
 
 class PanelSurface(QWidget):
  def paintEvent(self,event):
@@ -100,4 +122,7 @@ class InlinePanel(QWidget):
    scroll=QScrollArea();scroll.setViewport(PanelSurface());scroll.setWidgetResizable(True);scroll.setFrameShape(QScrollArea.Shape.NoFrame);scroll.setWidget(body);scroll.setPalette(self.palette());scroll.viewport().setPalette(self.palette());scroll.viewport().setAutoFillBackground(True);scroll.setStyleSheet('QScrollArea{background:#201329;border:none}');outer.addWidget(scroll,1)
    footer=QHBoxLayout();footer.setContentsMargins(8,0,0,0);hint=QLabel('Drag title to move • Drag corner to resize');hint.setStyleSheet('color:#b89ab5;font-size:11px');hint.setWordWrap(True);footer.addWidget(hint,1);footer.addWidget(PanelResizeGrip(self));outer.addLayout(footer)
   self.host.installEventFilter(self);self.fit();self.show();self.raise_();self.setFocus()
-  self.loop=QEventLoop();self.loop.exec();self.loop=None;self.host.removeEventFilter(self);self.hide();self.deleteLater();return self.result_code
+  self.loop=QEventLoop();self.loop.exec();self.loop=None;self.host.removeEventFilter(self);self.hide()
+  result=self.result_code
+  if self._has_chrome and result==0:reopen_blossom(self.host)
+  self.deleteLater();return result
