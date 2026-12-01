@@ -521,11 +521,13 @@ class Dashboard(QWidget):
      if c.isValid():colors[k]=c;paint_button(b,c)
    btn.clicked.connect(choose);form.addRow(label,btn)
   checks={}
-  for key,label in [('keyboard','Keyboard'),('ram','RAM'),('mouse','Mouse')]:
-   box=QCheckBox(label);box.setChecked(bool(profile.get(key,legacy.get('rgb_'+key,True))));checks[key]=box;layout.addWidget(box)
+  for key,label in [('keyboard','Keyboard'),('ram','RAM'),('mouse','Mouse'),('mousemat','RGB mousemat')]:
+   box=QCheckBox(label);box.setChecked(bool(profile.get(key,legacy.get('rgb_'+key,key!='mousemat'))));checks[key]=box;layout.addWidget(box)
   engine_title=QLabel('Sakura RGB Engine (Windows beta)');engine_title.setStyleSheet('font-weight:bold;color:#f478d7');layout.addWidget(engine_title)
-  native_hid=QCheckBox('Enable native Sakura RGB Engine');native_hid.setChecked(bool(profile.get('native_hid',False)));layout.addWidget(native_hid)
-  native_hint=QLabel('Native output currently supports K55 CORE and wired Harpoon RGB only. Close iCUE and disable these devices in OpenRGB before enabling it. With native output disabled, keyboard and mouse use OpenRGB; RAM always uses OpenRGB. Other Corsair models are discovery-only below.');native_hint.setWordWrap(True);layout.addWidget(native_hint)
+  backend=QComboBox();backend.addItems(['OpenRGB SDK','Sakura native HID (K55 CORE / Harpoon)','Corsair iCUE SDK (compatible Corsair devices)'])
+  saved_backend=profile.get('backend','native' if profile.get('native_hid',False) else 'openrgb')
+  backend.setCurrentIndex({'openrgb':0,'native':1,'icue':2}.get(saved_backend,0));form.addRow('RGB controller',backend)
+  native_hint=QLabel('For K95, Sabre and RGB mousemat, select Corsair iCUE SDK and keep iCUE running with SDK integrations enabled. OpenRGB is also available. Sakura native HID currently supports only K55 CORE and wired Harpoon; RAM and mousemat use OpenRGB in native mode. Never run competing lighting controllers on the same devices.');native_hint.setWordWrap(True);layout.addWidget(native_hint)
   engine_status=QLabel();engine_status.setWordWrap(True);layout.addWidget(engine_status)
   def update_engine_status():engine_status.setText('Current RGB output: '+str(self.sync_status.get('rgb','Waiting for Game Sync')))
   update_engine_status();engine_timer=QTimer(dlg);engine_timer.timeout.connect(update_engine_status);engine_timer.start(500)
@@ -549,7 +551,7 @@ class Dashboard(QWidget):
       devices.setdefault(pid,name)
      lines=[]
      for pid,name in sorted(devices.items()):
-      support='native candidate (K55 CORE)' if pid==0x1bfe else 'native candidate (Harpoon RGB)' if pid==0x1b3c else 'discovery only'
+      support='native candidate (K55 CORE)' if pid==0x1bfe else 'native candidate (Harpoon RGB)' if pid==0x1b3c else 'use iCUE / OpenRGB if supported'
       lines.append(f'{name} — VID 1B1C, PID {pid:04X} — {support}')
      results.append('\n'.join(lines) if lines else 'No Corsair HID devices detected.')
     except Exception as exc:results.append('HID discovery unavailable: '+str(exc))
@@ -563,7 +565,7 @@ class Dashboard(QWidget):
   if result==3:self.open_profiles();return
   if result==4:self.editor.toggle();return
   if result!=QDialog.DialogCode.Accepted:return
-  data=dict(mode=('auto','manual','off','chroma')[mode.currentIndex()],brightness=brightness.value(),native_hid=native_hid.isChecked())
+  data=dict(mode=('auto','manual','off','chroma')[mode.currentIndex()],brightness=brightness.value(),backend=('openrgb','native','icue')[backend.currentIndex()],native_hid=backend.currentIndex()==1)
   data.update({k:[v.red(),v.green(),v.blue()] for k,v in colors.items()});data.update({k:v.isChecked() for k,v in checks.items()})
   try:
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
