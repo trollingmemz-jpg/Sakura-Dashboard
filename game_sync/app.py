@@ -170,6 +170,16 @@ class Window(QMainWindow):
   except Exception as e:result['player_error']=str(e)
   return result
  def dashboard_sync(self):
+  # Real dashboard shutdown is independent of scanner/Spotify busy state.
+  shutdown=ROOT/'dashboard-quit.request'
+  if shutdown.exists():
+   try:
+    data=load(shutdown.name,{})
+    shutdown.unlink(missing_ok=True)
+    if isinstance(data,dict) and data.get('pid')==os.getpid() and 0<=time.time()-float(data.get('time',0))<15:
+     (ROOT/'dashboard-status.json').unlink(missing_ok=True)
+     self.quit();return
+   except (OSError,ValueError,TypeError):pass
   try:
    raw=load('dashboard-rgb.json',{})
    profile={}
