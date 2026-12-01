@@ -21,3 +21,4 @@ cryptography>=43
 pycaw>=20240210
 
 hidapi>=0.14,<1
+truststore>=0.10,<1
