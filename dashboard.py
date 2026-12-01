@@ -235,25 +235,33 @@ class Dashboard(QWidget):
   action=None
   try:
    if self.editor.active:
-    options=[('Finish',self.editor.toggle),('Reset layout',self.editor.reset),('Cancel',lambda:None)]
+    options=[('Finish editing',self.editor.toggle),('Reset layout',self.editor.reset),('Cancel',lambda:None)]
    else:
-    choice=Bloom(self,self.accent,['Lighting','Spotify','Connections','Appearance','System','Hide to tray'],main_menu=True).exec()-2
-    if choice==5:
-     QTimer.singleShot(0,self.hide_to_tray);return
     groups=[
-     [('Lighting settings',lambda:self.open_settings(1)),('Optional features',lambda:self.open_settings(3))],
-     [('Spotify & Game Sync',self.open_player)],
-     [('Discord',self.open_discord),('Media',self.open_media)],
-     [('Display settings',lambda:self.open_settings(2)),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Show lyrics',self.open_lyrics),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
-     [('System settings',self.open_system),('Sakura Support',self.open_support),('Exit Sakura',self.close)]
+     [('Playback devices',self.open_player),('Spotify account',self.open_account),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Live lyrics',self.open_lyrics),('Media library',self.open_media)],
+     [('Device lighting',lambda:self.open_settings(1)),('Lighting effects',lambda:self.open_settings(3))],
+     [('Game settings',lambda:self.open_settings(0)),('Game profiles',self.open_profiles),('Game mappings',self.open_sync_settings),('Restart Game Sync',self.restart_game_sync)],
+     [('Display settings',lambda:self.open_settings(2)),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
+     [('Discord',self.open_discord),('Pair phone',self.mobile.show_pairing)],
+     [('System settings',self.open_system),('Sakura Support',self.open_support),('Hide to tray',self.hide_to_tray),('Quit Sakura',self.close)]
     ]
-    if choice<0:return
+    choice=Bloom(self,self.accent,['Music','Lighting','Game Sync','Appearance','Connections','System'],main_menu=True).exec()-2
+    if not 0<=choice<len(groups):return
     options=groups[choice]
-   selection=Bloom(self,self.accent,[label for label,fn in options]).exec()-2
-   if selection==-1 and not self.editor.active:action=self.bloom_again
-   elif 0<=selection<len(options):action=options[selection][1]
+    if len(options)==1:
+     action=options[0][1]
+   if action is None:
+    selection=Bloom(self,self.accent,[label for label,fn in options]).exec()-2
+    if selection==-1 and not self.editor.active:action=self.bloom_again
+    elif 0<=selection<len(options):action=options[selection][1]
   finally:self.panel_active=False
   if action:action()
+ def restart_game_sync(self):
+  try:
+   if self.sync_status:self.write_setting('dashboard-restart.request',{})
+   else:self.sync_started=False;self.ensure_sync()
+   QMessageBox.information(self,'Game Sync','Game Sync restart requested.')
+  except OSError as exc:QMessageBox.warning(self,'Game Sync',str(exc))
  def hide_to_tray(self):
   if not QSystemTrayIcon.isSystemTrayAvailable():
    QMessageBox.information(self,'Sakura','System tray is unavailable. Sakura will stay visible.');return
@@ -304,10 +312,6 @@ class Dashboard(QWidget):
   state=Path(os.environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'sakura'
   def update():
    info.setText('Game Sync: '+('Running' if self.sync_status else 'Offline')+'\nSpotify: '+(self.connect.state.get('device_error') or ('Connected' if self.connect.state.get('time') else 'Connecting'))+'\n'+self.audio_status+'\n'+str(self.sync_status.get('scanner','Scanner offline'))+'\n'+str(self.sync_status.get('rgb','Lighting offline')))
-  def restart():
-   if self.sync_status:self.write_setting('dashboard-restart.request',{})
-   else:self.sync_started=False;self.ensure_sync()
-   log.setText('Game Sync restart requested.')
   def logs():
    try:log.setText('\n'.join((state/'update.log').read_text().splitlines()[-12:]))
    except OSError:log.setText('No update log available.')
@@ -322,11 +326,11 @@ class Dashboard(QWidget):
    for app,title,body,stamp in self.notifications.history:
     label=QLabel(time.strftime('%H:%M',time.localtime(stamp))+'  ·  '+app+'\n'+title+'\n'+body);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);items.addWidget(label)
    panel.exec()
-  actions=[('Notifications',history),('Restart Game Sync',restart)]
+  actions=[('Notifications',history)]
   if os.environ.get('FLATPAK_ID'):
    actions.append(('Flatpak updates',lambda:log.setText('Download and install the latest Sakura beta Flatpak bundle to update.')))
   else:actions.extend([('Check for updates and relaunch',relaunch),('View update log',logs)])
-  actions.extend([('Copy diagnostics',lambda:QApplication.clipboard().setText(info.text()+'\n'+log.text())),('Exit Sakura',lambda:(dlg.accept(),self.close()))])
+  actions.extend([('Copy diagnostics',lambda:QApplication.clipboard().setText(info.text()+'\n'+log.text()))])
   for label,fn in actions:
    button=QPushButton(label);button.clicked.connect(fn);layout.addWidget(button)
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(1000);update();dlg.exec();timer.stop()
@@ -359,7 +363,7 @@ class Dashboard(QWidget):
    return
   self.connect.submit(action,**data)
  def open_player(self):
-  dlg=InlinePanel(self);dlg.setWindowTitle('Connections / Spotify');layout=QFormLayout(dlg)
+  dlg=InlinePanel(self);dlg.setWindowTitle('Music / Spotify');layout=QFormLayout(dlg)
   status=QLabel('Discovering Spotify Connect devices…');status.setWordWrap(True);layout.addRow(status)
   devices=QComboBox();layout.addRow('Playback device',devices)
   transfer=QPushButton('Transfer playback');transfer.setEnabled(False);layout.addRow(transfer)
@@ -369,12 +373,6 @@ class Dashboard(QWidget):
   play=QPushButton('Play playlist');layout.addRow(play)
   shuffle=QCheckBox('Shuffle');shuffle.setChecked(bool(self.player.get('shuffle_state',False)));layout.addRow(shuffle)
   repeat=QComboBox();repeat.addItems(['off','context','track']);repeat.setCurrentText(self.player.get('repeat_state','off'));layout.addRow('Repeat',repeat)
-  media=QPushButton('Sakura Media library');media.clicked.connect(lambda:dlg.done(4));layout.addRow(media)
-  discord=QPushButton('Discord connection');discord.clicked.connect(lambda:dlg.done(3));layout.addRow(discord)
-  account=QPushButton('Spotify account settings');account.clicked.connect(lambda:dlg.done(2));layout.addRow(account)
-  game_hint=QLabel('Game Sync • Spotify soundtrack switching requires a connected Spotify account. Game detection and lighting do not.');game_hint.setWordWrap(True);layout.addRow(game_hint)
-  for label,code in [('Game Sync settings',5),('Game profiles',6),('Game mappings and scanner',7)]:
-   button=QPushButton(label);button.clicked.connect(lambda checked=False,code=code:dlg.done(code));layout.addRow(button)
   pending=[0.];seen=[None]
   def send(action,**data):
    pending[0]=time.time();status.setText('Requesting '+action+'…');self.command(action,**data)
@@ -400,12 +398,7 @@ class Dashboard(QWidget):
   repeat.activated.connect(lambda _:send('repeat',value=repeat.currentText()))
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(500);update();send('refresh')
   result=dlg.exec();timer.stop()
-  if result==2:self.open_account()
-  elif result==3:self.open_discord()
-  elif result==5:self.open_settings(0)
-  elif result==6:self.open_profiles()
-  elif result==7:self.open_sync_settings()
-  elif result==4:self.open_media()
+
  def now_playing(self):
   item=self.player.get('item') or {}
   if self.track[0]!='Nothing playing' and (self.local_playing is True or self.spotify_target or not item):return self.track
@@ -480,7 +473,7 @@ class Dashboard(QWidget):
   visual=QCheckBox();visual.setChecked(bool(view.get('visualiser',True)));dform.addRow('Spotify visualiser',visual)
   adaptive_theme=QCheckBox();adaptive_theme.setChecked(bool(view.get('album_theme',False)));dform.addRow('Colours from album artwork',adaptive_theme)
   fps=QComboBox();fps.addItems(['30 FPS','60 FPS']);fps.setCurrentIndex(0 if view.get('fps',60)==30 else 1);dform.addRow('Refresh rate',fps)
-  optional=QWidget();features=QVBoxLayout(optional);tabs.addTab(optional,'Optional features')
+  optional=QWidget();features=QVBoxLayout(optional);tabs.addTab(optional,'Lighting effects')
   heading=QLabel('Sakura Lighting');heading.setStyleSheet('font-size:20px;font-weight:bold;color:#f478d7');features.addWidget(heading)
   desc=QLabel('Standalone RGB controller for your keyboard, both RAM sticks and mouse. Uses the native Sakura RGB Engine when available; legacy mode is also supported.');desc.setWordWrap(True);features.addWidget(desc)
   installed=Path.home()/'.local/share/sakura-lighting/lighting.py'
@@ -749,12 +742,9 @@ class Dashboard(QWidget):
    if QMessageBox.question(dlg,'Uninstall Sakura Lighting','Close Sakura Lighting first. Remove its application files? Your saved profile will be retained.')==QMessageBox.StandardButton.Yes:manage_feature('--uninstall')
   remove_btn.clicked.connect(remove_feature)
   for b in (install_btn,launch_btn,remove_btn):features.addWidget(b)
-  mobile_heading=QLabel('Sakura Mobile');mobile_heading.setStyleSheet('font-size:20px;font-weight:bold;color:#f478d7');features.addWidget(mobile_heading)
-  lyrics_button=QPushButton('Toggle live lyrics');lyrics_button.clicked.connect(self.open_lyrics);features.addWidget(lyrics_button)
-  mobile_pair=QPushButton('Pair phone / show pairing QR');mobile_pair.clicked.connect(self.mobile.show_pairing);features.addWidget(mobile_pair)
   features.addStretch();refresh_feature()
-  if index==0:
-   for tab_index in range(1,tabs.count()):tabs.setTabVisible(tab_index,False)
+  visible_tabs=(1,3) if index in (1,3) else (index,)
+  for tab_index in range(tabs.count()):tabs.setTabVisible(tab_index,tab_index in visible_tabs)
   tabs.setCurrentIndex(index)
   mode=QComboBox();mode.addItems(['Automatic game effects','Manual static colour','Off (release control)'])
   mode.setCurrentIndex({'auto':0,'manual':1,'off':2}.get(profile.get('chroma_previous_mode',profile.get('mode')),0 if legacy.get('rgb_enabled',False) else 2));form.addRow('Lighting mode',mode)
