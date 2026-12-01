@@ -76,7 +76,7 @@ class Dashboard(QWidget):
   download=QPushButton('Download update');download.clicked.connect(self.updater.download);layout.addWidget(download)
   install=QPushButton('Install update and restart');layout.addWidget(install)
   def apply():
-   try:self.updater.launch();dlg.accept();self.close()
+   try:self.updater.launch();dlg.accept();self.request_quit()
    except OSError as e:status.setText(str(e))
   install.clicked.connect(apply)
   def update():
@@ -230,8 +230,11 @@ class Dashboard(QWidget):
   if self.tray_lyrics and lyrics:lyrics.show()
   self.tray_lyrics=False
   if self.tray:self.tray.hide()
- def exit_from_tray(self):
+ def request_quit(self):
+  self._force_quit=True
   if self.close():QApplication.instance().quit()
+ def exit_from_tray(self):
+  self.request_quit()
  def bloom_again(self):QTimer.singleShot(0,self.bloom_menu)
  def toggle_fullscreen(self):
   self.showNormal() if self.isFullScreen() else self.showFullScreen()
@@ -320,7 +323,7 @@ class Dashboard(QWidget):
   def relaunch():
    try:
     subprocess.Popen([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve())],creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    dlg.accept();self.close()
+    dlg.accept();self.request_quit()
    except OSError as e:log.setText(str(e))
   def history():
    panel=InlinePanel(self);panel.setWindowTitle('Notifications');items=QVBoxLayout(panel)
@@ -480,6 +483,7 @@ class Dashboard(QWidget):
   if not isinstance(view,dict):view={}
   sounds_enabled=QCheckBox();sounds_enabled.setChecked(bool(view.get('sounds_enabled',True)));dform.addRow('Sakura startup and shutdown sounds',sounds_enabled)
   sounds_volume=QSlider(Qt.Orientation.Horizontal);sounds_volume.setRange(0,100);sounds_volume.setValue(int(view.get('sounds_volume',70)));dform.addRow('Sakura sounds volume',sounds_volume)
+  close_action=QComboBox();close_action.addItems(['Ask every time','Hide to tray','Quit Sakura']);close_action.setCurrentIndex({'ask':0,'tray':1,'quit':2}.get(view.get('close_action'),0));dform.addRow('When closing Sakura',close_action)
   auto_hide=QCheckBox();auto_hide.setChecked(bool(view.get('game_autohide',True)));dform.addRow('Hide dashboard when a game is on this monitor',auto_hide)
   petals=QCheckBox();petals.setChecked(bool(view.get('petals',True)));dform.addRow('Animated petals',petals)
   visual=QCheckBox();visual.setChecked(bool(view.get('visualiser',False)));dform.addRow('System audio visualiser (WASAPI)',visual)
@@ -565,7 +569,7 @@ class Dashboard(QWidget):
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
    game={k:v.isChecked() for k,v in controls.items()};game.update(combat=combat.text().strip(),device=device.currentText().strip(),threshold=threshold.value())
    self.write_setting('dashboard-game.request',game)
-   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),audio_output=audio_output.currentData() or '',fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked()));self.load_display()
+   self.write_setting('dashboard-display.json',dict(self.display_options,close_action=('ask','tray','quit')[close_action.currentIndex()],sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),audio_output=audio_output.currentData() or '',fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked()));self.load_display()
   except OSError as e:QMessageBox.warning(self,'RGB settings',str(e))
   if not self.sync_status:self.sync_started=False;self.ensure_sync()
  def write_setting(self,name,data):
@@ -595,7 +599,32 @@ class Dashboard(QWidget):
    except OSError:pass
 
  def closeEvent(self, event):
-  if getattr(self,'_closing_sakura',False):event.ignore();return
+  if getattr(self,'_closing_sakura',False) or getattr(self,'_close_prompt_open',False):event.ignore();return
+  if not getattr(self,'_force_quit',False):
+   action=self.display_options.get('close_action','ask')
+   tray_available=QSystemTrayIcon.isSystemTrayAvailable()
+   if action not in ('tray','quit') or (action=='tray' and not tray_available):
+    self._close_prompt_open=True
+    try:
+     box=QMessageBox(self);box.setWindowTitle('Close Sakura');box.setText('What would you like Sakura to do?')
+     box.setInformativeText('Hide to tray keeps lighting, music and Game Sync running.' if tray_available else 'The system tray is unavailable.')
+     hide=box.addButton('Hide to tray',QMessageBox.ButtonRole.ActionRole);hide.setEnabled(tray_available)
+     quit_button=box.addButton('Quit Sakura',QMessageBox.ButtonRole.DestructiveRole)
+     cancel=box.addButton(QMessageBox.StandardButton.Cancel);box.setDefaultButton(cancel);box.setEscapeButton(cancel)
+     remember=QCheckBox('Remember my choice');box.setCheckBox(remember)
+     box.exec()
+     clicked=box.clickedButton()
+     if clicked is hide and tray_available:action='tray'
+     elif clicked is quit_button:action='quit'
+     else:event.ignore();return
+     if remember.isChecked():
+      try:
+       updated=dict(self.display_options,close_action=action)
+       self.write_setting('dashboard-display.json',updated);self.display_options=updated
+      except OSError as exc:QMessageBox.warning(self,'Sakura','Could not save close preference: '+str(exc))
+    finally:self._close_prompt_open=False
+   if action=='tray':
+    event.ignore();self.hide_to_tray();return
   self._closing_sakura=True
   self.hide();self.sounds.shutdown()
   QApplication.instance().setQuitOnLastWindowClosed(True)
