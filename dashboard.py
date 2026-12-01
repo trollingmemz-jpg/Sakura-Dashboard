@@ -1,7 +1,7 @@
 import sys, math, random, time, subprocess, threading, os, glob, json
 from pathlib import Path
-from PySide6.QtCore import Qt,QTimer,QRectF
-from PySide6.QtGui import QPainter,QColor,QFont,QLinearGradient,QPen
+from PySide6.QtCore import Qt,QTimer,QRectF,Signal,QSignalBlocker,QSize
+from PySide6.QtGui import QPainter,QColor,QFont,QLinearGradient,QConicalGradient,QRadialGradient,QBrush,QPen
 from PySide6.QtWidgets import QApplication,QWidget,QDialog,QVBoxLayout,QFormLayout,QComboBox,QSlider,QCheckBox,QPushButton,QColorDialog,QDialogButtonBox,QLabel,QMessageBox,QTabWidget,QLineEdit,QSpinBox
 from PySide6.QtCore import QProcess
 import psutil
@@ -31,6 +31,42 @@ from windows_mobile import MobileCompanion
 from game_autohide import AutoHide
 from PySide6.QtWidgets import QSystemTrayIcon,QMenu
 from PySide6.QtGui import QIcon,QPixmap
+class LightingColourWheel(QWidget):
+ changed=Signal(QColor)
+ def __init__(self,color,parent=None):
+  super().__init__(parent);self.hue=0.;self.saturation=0.;self.value=1.;self.setMinimumSize(180,180);self.setMaximumHeight(245);self.set_color(color)
+ def sizeHint(self):return QSize(240,240)
+ def set_color(self,color):
+  h,s,v,_=color.getHsvF()
+  if h>=0:self.hue=h
+  self.saturation=s;self.value=v;self.update()
+ def colour(self):return QColor.fromHsvF(self.hue,self.saturation,self.value)
+ def set_value(self,value):
+  self.value=value/100;self.update();self.changed.emit(self.colour())
+ def geometry_for_wheel(self):
+  return QPointF(self.width()/2,self.height()/2),max(1,min(self.width(),self.height())/2-14)
+ def paintEvent(self,event):
+  p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
+  center,r=self.geometry_for_wheel()
+  hue=QConicalGradient(center,0)
+  for i in range(7):hue.setColorAt(i/6,QColor.fromHsvF((i%6)/6,1,1))
+  p.setPen(Qt.PenStyle.NoPen);p.setBrush(QBrush(hue));p.drawEllipse(center,r,r)
+  saturation=QRadialGradient(center,r);saturation.setColorAt(0,QColor(255,255,255));saturation.setColorAt(1,QColor(255,255,255,0))
+  p.setBrush(QBrush(saturation));p.drawEllipse(center,r,r)
+  p.setBrush(QColor(0,0,0,round((1-self.value)*255)));p.drawEllipse(center,r,r)
+  angle=self.hue*math.tau;marker=center+QPointF(math.cos(angle)*r*self.saturation,-math.sin(angle)*r*self.saturation)
+  p.setBrush(Qt.BrushStyle.NoBrush);p.setPen(QPen(QColor('#101010'),4));p.drawEllipse(marker,7,7)
+  p.setPen(QPen(QColor('#ffffff'),2));p.drawEllipse(marker,7,7)
+ def pick(self,pos):
+  center,r=self.geometry_for_wheel();dx=pos.x()-center.x();dy=pos.y()-center.y()
+  self.saturation=min(1.,math.hypot(dx,dy)/r)
+  if self.saturation>0:self.hue=(math.atan2(-dy,dx)/math.tau)%1.
+  self.update();self.changed.emit(self.colour())
+ def mousePressEvent(self,event):
+  if event.button()==Qt.MouseButton.LeftButton:self.pick(event.position());event.accept()
+ def mouseMoveEvent(self,event):
+  if event.buttons()&Qt.MouseButton.LeftButton:self.pick(event.position());event.accept()
+
 class Dashboard(QWidget):
  def __init__(self):
   super().__init__(); self.setWindowTitle('Sakura Dashboard'); self.resize(1280,480); self.setWindowFlags(Qt.Window); self.bars=[0]*80; self.stats=(0,0,'—','—'); self.track=('Nothing playing',''); self.petals=[(random.random()*1920,random.random()*720,random.uniform(.2,1.2)) for _ in range(45)]
@@ -516,14 +552,27 @@ class Dashboard(QWidget):
     button.setText(color.name().upper());button.setStyleSheet('background:'+color.name()+';color:'+('#19101f' if color.lightness()>135 else '#ffffff')+';padding:8px;border-radius:5px')
    paint_button(btn,colors[key])
    def choose(checked=False,k=key,b=btn):
-    picker=InlinePanel(self);picker.setWindowTitle('Choose Sakura colour');f=QFormLayout(picker);channels=[]
-    for label,value in zip(('Red','Green','Blue'),colors[k].getRgb()[:3]):
-     spin=QSpinBox();spin.setRange(0,255);spin.setValue(value);f.addRow(label,spin);channels.append(spin)
-    hexfield=QLineEdit(colors[k].name());f.addRow('Hex colour',hexfield)
-    for spin in channels:spin.valueChanged.connect(lambda _:hexfield.setText(QColor(*(v.value() for v in channels)).name()))
-    ok=QPushButton('Apply');ok.clicked.connect(picker.accept);f.addRow(ok)
+    picker=InlinePanel(self);picker.setWindowTitle('Choose Sakura colour');f=QFormLayout(picker)
+    wheel=LightingColourWheel(colors[k],picker);f.addRow(wheel)
+    intensity=QSlider(Qt.Orientation.Horizontal);intensity.setRange(0,100);intensity.setValue(round(wheel.value*100));f.addRow('Colour intensity',intensity)
+    hexfield=QLineEdit(colors[k].name().upper());hexfield.setMaxLength(7);f.addRow('Hex colour',hexfield)
+    preview=QLabel('Selected colour');preview.setAlignment(Qt.AlignmentFlag.AlignCenter);f.addRow(preview)
+    def refresh(c,from_hex=False):
+     preview.setStyleSheet('background:'+c.name()+';color:'+('#19101f' if c.lightness()>135 else '#ffffff')+';padding:10px;border-radius:5px')
+     if not from_hex:
+      with QSignalBlocker(hexfield):hexfield.setText(c.name().upper())
+     with QSignalBlocker(intensity):intensity.setValue(round(wheel.value*100))
+    def hex_changed(value):
+     import re
+     if re.fullmatch(r'#[0-9a-fA-F]{6}',value):
+      c=QColor(value);wheel.set_color(c);refresh(c,True);ok.setEnabled(True)
+     else:ok.setEnabled(False)
+    def wheel_changed(c):
+     refresh(c);ok.setEnabled(True)
+    ok=QPushButton('Apply colour');ok.clicked.connect(picker.accept);f.addRow(ok)
+    wheel.changed.connect(wheel_changed);intensity.valueChanged.connect(wheel.set_value);hexfield.textChanged.connect(hex_changed);refresh(colors[k])
     if picker.exec()==1:
-     c=QColor(hexfield.text());
+     c=QColor(hexfield.text())
      if c.isValid():colors[k]=c;paint_button(b,c)
    btn.clicked.connect(choose);form.addRow(label,btn)
   checks={}
