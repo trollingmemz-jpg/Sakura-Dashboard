@@ -107,6 +107,39 @@ def studio_frames(packet,counts,now=None):
 def save(path,data):
     path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(data,indent=2)); tmp.replace(path)
+class DropAccent:
+    """Detect major bass/energy onsets, not every ordinary beat."""
+    def __init__(self):self.reset()
+    def reset(self):
+        self.last=None;self.bass_floor=0.;self.energy_floor=0.;self.prev_bass=0.;self.prev_energy=0.;self.started=-100.;self.ready_at=0.
+    def update(self,bars,bass,now):
+        energy=math.sqrt(sum(float(v)**2 for v in bars)/max(1,len(bars)))
+        if self.last is None:
+            self.last=now;self.bass_floor=self.prev_bass=bass;self.energy_floor=self.prev_energy=energy;self.ready_at=now+.35
+            return 0.
+        dt=max(.001,min(.1,now-self.last));self.last=now
+        bass_jump=bass-self.bass_floor;energy_jump=energy-self.energy_floor
+        attack=(bass-self.prev_bass>=.045 or energy-self.prev_energy>=.035)
+        strong=(bass>=.46 and bass_jump>=.135 and energy>=.18 and energy_jump>=.035) or (bass>=.72 and bass_jump>=.24)
+        if now>=self.ready_at and now-self.started>=1.15 and attack and strong:self.started=now
+        # A slower background follows the section, preventing repeated hits on sustained notes.
+        alpha=1-math.exp(-dt/.65)
+        self.bass_floor+=(bass-self.bass_floor)*alpha;self.energy_floor+=(energy-self.energy_floor)*alpha
+        self.prev_bass+=(bass-self.prev_bass)*(1-math.exp(-dt/.075));self.prev_energy+=(energy-self.prev_energy)*(1-math.exp(-dt/.075))
+        age=now-self.started
+        return 1. if 0<=age<=.055 else math.exp(-(age-.055)/.105) if 0<age<.5 else 0.
+
+def apply_drop_accent(values,base,brightness,amount):
+    if amount<=0:return values
+    target=[round((c+(255-c)*.25)*max(0.,min(100.,brightness))/100) for c in base]
+    return [tuple(max(0,min(255,round(v+max(0,t-v)*amount))) for v,t in zip(rgb,target)) for rgb in values]
+
+def lighting_bass_level(bars,measured=None):
+    if type(measured) in (int,float) and math.isfinite(measured):
+        return max(0.,min(1.,measured))
+    peak=max(bars[:18],default=0.)
+    return max(0.,min(1.,(peak*60+13)/65)) if peak>0 else 0.
+
 def chroma_data(now=None,data=None):
     if data is None:data=read(CHROMA,{})
     try:
@@ -123,7 +156,7 @@ def chroma_data(now=None,data=None):
         palette=[]
         for c in data.get('palette',[])[:4]:
             if isinstance(c,str) and len(c)==7 and c.startswith('#'):palette.append(tuple(int(c[i:i+2],16) for i in (1,3,5)))
-        return rgb,bars,dict(effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
+        return rgb,bars,dict(bass_energy=lighting_bass_level(bars,data.get('bass_energy')),effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
 def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None,duration=.75):
     def level(lo,hi):
@@ -569,7 +602,7 @@ def main():
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
         write_ms={};maintenance_ms=0.
-        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];dynamic_waves=[];dynamic_speed=1.;dynamic_at=None;ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.
+        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];dynamic_waves=[];dynamic_speed=1.;dynamic_at=None;ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.;drop_accent=DropAccent()
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic()
             if studio_socket:
@@ -582,7 +615,7 @@ def main():
             studio_fresh=isinstance(studio_packet,dict) and studio_packet.get('active') is True and type(studio_packet.get('time')) in (int,float) and 0<=now-studio_packet['time']<=.5
             deadline=now+(1/rate if headless else 1/30 if transitions or studio_fresh else .12)
             if not state['active'] or not released():
-                studio_was_active=False
+                studio_was_active=False;drop_accent.reset()
                 if state['active']:state['active']=False;state['status']='Released: Game Sync lighting is not off.'
                 if client or native or last:disconnect()
                 if mouse_client:disconnect_mouse()
@@ -671,26 +704,24 @@ def main():
                     except ValueError:continue
             chroma=chroma_data(data=packet) if packet is not None else None
             if chroma is None:chroma=chroma_data()
-            effect_name='Spectrum';palette=[];bars=[];latency=0.;duration=.75
+            effect_name='Spectrum';palette=[];bars=[];latency=0.;duration=.75;drop_hit=0.
             if chroma:
                 bars=chroma[1];meta=chroma[2];rate=meta['rate'];duration=meta['ripple_duration'];effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
-                bass=sum(bars[:12])/12;energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
+                drop_hit=drop_accent.update(bars,meta.get('bass_energy',0.),now)
+                bass=max(sum(bars[:12])/12,meta.get('bass_energy',0.)*.65);energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
                 # Centre ripple responds to concentrated low-end energy as well
                 # as attacks; sustained bass can emit a spaced train of waves.
                 if effect_name in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple'):
-                    # Spectrum bands are logarithmic, starting at 40 Hz.
-                    # Compare approximate linear amplitudes, not log-display heights.
-                    low=max(bars[:14],default=0.)  # approximately 40–114 Hz
-                    other=max(bars[18:],default=0.)  # approximately 154 Hz and up
-                    low_amp=10**((low*60-65)/20) if low>0 else 0.
-                    other_amp=10**((other*60-65)/20) if other>0 else 0.
-                    bass_present=low>=.24 and low_amp>=.45*other_amp
-                    raw=min(1.,max(0.,(low-.20)/.65)) if bass_present else 0.
-                    ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.065)))
+                    # Dedicated bass measurement detects quiet fundamentals even under louder harmonics.
+                    low=meta.get('bass_energy',0.)
+                    bass_present=low>=.20
+                    raw=min(1.,max(0.,(low-.16)/.64)) if bass_present else 0.
+                    ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.045)))
                     ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
                     strength=ripple_level
-                    onset=strength>max(.09,ripple_floor+.045)
-                    trigger=bass_present and ((onset and now-beat_at>=.23) or (strength>=.15 and now-beat_at>=.40))
+                    onset=strength>max(.055,ripple_floor+.03)
+                    trigger=bass_present and ((onset and now-beat_at>=.18) or (strength>=.075 and now-beat_at>=.36))
+                    if trigger:strength=max(.18,strength)
                 else:
                     trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
                     strength=max(0.,min(1.,bass/max(.45,gain_peak)))
@@ -709,7 +740,7 @@ def main():
                 if meta['adaptive']:bars=[min(1.,v/max(.45,gain_peak)) for v in bars]
                 if effect_name=='Automatic':effect_name='Bass shockwave' if bass_avg>.42 else 'Ambient flow' if energy<.38 else 'Spectrum'
             if chroma is None:
-                ripples.clear();dynamic_waves.clear();dynamic_at=None;beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
+                drop_accent.reset();ripples.clear();dynamic_waves.clear();dynamic_at=None;beat_at=-100.;bass_avg=0.;ripple_level=0.;ripple_floor=0.
             counts={k:(1 if k=='mouse' else len(devices[k].leds)) for k in rows if k=='mouse' or k in devices}
             if counts!=path_inventory:
                 try:save(CONFIG/'path-devices.json',counts);path_inventory=counts
@@ -782,6 +813,8 @@ def main():
                 if k in transitions:
                     values,active=render_visor_stack(transitions[k],values,now,power,visor_positions.get(k))
                     if not active:transitions.pop(k,None)
+                if chroma is not None and k not in previews and not p.get(k,{}).get('mobile_override') and p['mode']!='Blackout' and not state['locked']:
+                    values=apply_drop_accent(values,base,power,drop_hit)
                 if k=='keyboard' and cal_zone is not None:
                     values=[(255,255,255) if i in cal_groups[cal_zone] else (0,0,0) for i in range(len(values))]
                 elif k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
