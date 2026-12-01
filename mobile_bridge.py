@@ -101,6 +101,7 @@ def status():
     p=lighting()
     for key, local in [('keyboard','keyboard'),('ram','ram1'),('mouse','mouse')]:
         d=p.get(local,{})
+        if key=='ram' and not d.get('enabled'):d=p.get('ram2',{})
         if d.get('enabled'):
             out['lighting'][key]={'color':d.get('color','#000000'),'brightness':d.get('brightness',100)}
     if not out['lighting']:
@@ -143,7 +144,8 @@ def command(data):
             atomic(SYNC,profile)
             return
         p=lighting()
-        if not p.get('ram1' if device=='ram' else device,{}).get('enabled'):
+        keys=('ram1','ram2') if device=='ram' else (device,)
+        if not any(p.get(k,{}).get('enabled') for k in keys):
             raise RuntimeError('Lighting unavailable')
         pending=LIGHT/'mobile-command.json'
         if pending.exists():
