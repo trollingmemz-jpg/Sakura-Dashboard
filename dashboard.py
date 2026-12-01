@@ -68,7 +68,7 @@ class LightingColourWheel(QWidget):
 class Dashboard(QWidget):
  def __init__(self):
   super().__init__(); self.setWindowTitle('Sakura Dashboard'); self.resize(1920,720); self.setWindowFlags(Qt.Window|Qt.FramelessWindowHint); self.bars=[0]*80; self.stats=(0,0,'—','—'); self.track=('Nothing playing',''); self.petals=[(random.random()*1920,random.random()*720,random.uniform(.2,1.2)) for _ in range(45)]
-  self.sync_root=Path.home()/'.config/sakura-game-sync'; self.sync_status={}; self.sync_started=False; self.sync_error=''; self.sync_timer=QTimer(self); self.sync_timer.timeout.connect(self.refresh_sync); self.sync_timer.start(1000); self.refresh_sync(); self.ensure_sync()
+  self.sync_root=Path.home()/'.config/sakura-game-sync'; self.sync_status={}; self.sync_started=False; self.sync_process=None; self.sync_retry_at=0.; self.sync_error=''; self.sync_timer=QTimer(self); self.sync_timer.timeout.connect(self.refresh_sync); self.sync_timer.start(1000); self.refresh_sync(); self.ensure_sync()
   self.sync_root.mkdir(parents=True,exist_ok=True);self.media_bridge=MediaBridge(self.sync_root);self.media_bridge.start();self.media_page=None
   self.discord=DiscordConnection();self.game_profile={};self.hit_regions={};self.settings_hit=QRectF()
   self.connect=Connect(self.sync_root)
@@ -190,8 +190,12 @@ class Dashboard(QWidget):
    state=json.loads((self.sync_root/'dashboard-status.json').read_text())
    self.sync_status=state if abs(time.time()-state['time'])<5 else {}
   except (OSError,ValueError,KeyError,TypeError):self.sync_status={}
+  if not self.sync_status and not getattr(self,'_closing_sakura',False) and time.monotonic()>=self.sync_retry_at:
+   if self.sync_process is not None and self.sync_process.poll() is not None:self.sync_started=False;self.sync_process=None
+   if not self.sync_started:self.ensure_sync()
  def ensure_sync(self):
   if self.sync_status or self.sync_started:return
+  self.sync_retry_at=time.monotonic()+3
   root=Path.home()/'.local/share/sakura-game-sync'
   python=root/'venv/bin/python'; entry=root/'app.py'
   if os.environ.get('FLATPAK_ID'):
@@ -200,7 +204,7 @@ class Dashboard(QWidget):
   if not python.is_file() or not entry.is_file():
    self.sync_error='Game Sync installation not found';return
   try:
-   subprocess.Popen([str(python),str(entry),'--background'],cwd=root,start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+   self.sync_process=subprocess.Popen([str(python),str(entry),'--background'],cwd=root,start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
    self.sync_started=True
   except OSError as e:self.sync_error=str(e)
  def open_sync_settings(self):
@@ -239,7 +243,7 @@ class Dashboard(QWidget):
    else:
     groups=[
      [('Playback devices',self.open_player),('Spotify account',self.open_account),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Live lyrics',self.open_lyrics),('Media library',self.open_media)],
-     [('Device lighting',lambda:self.open_settings(1)),('Lighting effects',lambda:self.open_settings(3))],
+     [('Device lighting',lambda:self.open_settings(1)),('Lighting effects',lambda:self.open_settings(3)),('Lighting Studio',self.open_lighting_studio)],
      [('Game settings',lambda:self.open_settings(0)),('Game profiles',self.open_profiles),('Game mappings',self.open_sync_settings),('Restart Game Sync',self.restart_game_sync)],
      [('Display settings',lambda:self.open_settings(2)),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
      [('Discord',self.open_discord),('Pair phone',self.mobile.show_pairing)],
@@ -318,7 +322,7 @@ class Dashboard(QWidget):
   def relaunch():
    try:
     subprocess.Popen(['bash',str(Path(__file__).resolve().parent/'run.sh')],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    dlg.accept();self.close()
+    self._relaunching=True;dlg.accept();self.close()
    except OSError as e:log.setText(str(e))
   def history():
    panel=InlinePanel(self);panel.setWindowTitle('Notifications');items=QVBoxLayout(panel)
@@ -437,6 +441,9 @@ class Dashboard(QWidget):
      self.art_palette=[QColor.fromHsvF((k+.5)/18,.95,.95).name() for k in sorted(buckets,key=buckets.get,reverse=True)[:4]]
    if not url:self.art=QImage();self.art_url='';self.art_accent=QColor('#f478d7');self.art_palette=[]
   except (OSError,ValueError,TypeError,KeyError):pass
+ def open_lighting_studio(self):
+  from lighting_studio import open_studio
+  open_studio(self)
  def open_rgb_settings(self):
   self.open_settings(1)
  def open_settings(self,index=0):
@@ -488,94 +495,7 @@ class Dashboard(QWidget):
   ripple_speed=QSlider(Qt.Orientation.Horizontal);ripple_speed.setRange(25,200);ripple_speed.setValue(round(100*float(view.get('ripple_duration',.75))))
   ripple_label=QLabel();ripple_speed.valueChanged.connect(lambda v:ripple_label.setText(f'Ripple travel time: {v/100:.2f} s (left = faster)'));ripple_label.setText(f'Ripple travel time: {ripple_speed.value()/100:.2f} s (left = faster)');features.addWidget(ripple_label);features.addWidget(ripple_speed)
   studio_button=QPushButton('Open Lighting Studio');features.addWidget(studio_button)
-  def open_lighting_studio():
-   from PySide6.QtWidgets import QGraphicsView,QGraphicsScene,QGraphicsRectItem,QGraphicsEllipseItem,QGraphicsItem,QHBoxLayout,QDoubleSpinBox
-   from PySide6.QtCore import QRectF,QPointF
-   from PySide6.QtGui import QBrush,QPen
-   root=Path.home()/'.config/sakura-lighting';target=root/'lighting-canvas.json'
-   defaults={'keyboard':[.10,.55,.62,.22,0],'mouse':[.79,.54,.10,.22,0],'ram1':[.68,.13,.045,.30,0],'ram2':[.76,.13,.045,.30,0]}
-   try:data=json.loads(target.read_text())
-   except (OSError,ValueError):data={}
-   try:counts=json.loads((root/'path-devices.json').read_text())
-   except (OSError,ValueError):counts={}
-   if not isinstance(data,dict):data={}
-   if not isinstance(counts,dict):counts={}
-   editor=QDialog(dlg);editor.setWindowTitle('Sakura Lighting Studio');editor.resize(1000,720)
-   outer=QVBoxLayout(editor);note=QLabel('Drag devices to match your setup. Select a device to resize or rotate it. The colour-change visor travels across the saved layout.');note.setWordWrap(True);outer.addWidget(note)
-   scene=QGraphicsScene(0,0,900,600);scene.setBackgroundBrush(QBrush(QColor('#19141f')))
-   canvas=QGraphicsView(scene);canvas.setRenderHint(QPainter.RenderHint.Antialiasing);outer.addWidget(canvas,1)
-   controls=QHBoxLayout();outer.addLayout(controls)
-   selector=QComboBox();controls.addWidget(selector)
-   width=QDoubleSpinBox();height=QDoubleSpinBox();angle=QSpinBox()
-   for spin in (width,height):spin.setRange(.02,1.5);spin.setSingleStep(.025);spin.setDecimals(3)
-   angle.setRange(-180,180)
-   for label,spin in [('Width',width),('Height',height),('Rotation',angle)]:controls.addWidget(QLabel(label));controls.addWidget(spin)
-   devices={};leds={};custom_points={};names={'keyboard':'Keyboard','mouse':'Mouse','ram1':'RAM 1','ram2':'RAM 2'}
-   moveflag=QGraphicsItem.GraphicsItemFlag.ItemIsMovable
-   selectflag=QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
-   items=data.get('devices',{})
-   if not isinstance(items,dict):items={}
-   def rebuild(k):
-    item=devices[k]
-    for dot in leds.get(k,[]):scene.removeItem(dot)
-    leds[k]=[]
-    w=item.rect().width();h=item.rect().height();n=int(counts.get(k,{'keyboard':100,'mouse':1,'ram1':10,'ram2':10}[k]))
-    n=max(1,min(512,n))
-    cols=max(1,math.ceil(n/5)) if k=='keyboard' else 1;rows=math.ceil(n/cols)
-    for i in range(n):
-     u=(i%cols+.5)/cols;v=(i//cols+.5)/rows
-     try:u,v=map(float,custom_points[k].get(str(i),[u,v]))
-     except (TypeError,ValueError):pass
-     radius=max(2,min(9,w/cols*.34,h/rows*.34))
-     dot=QGraphicsEllipseItem(-radius,-radius,radius*2,radius*2,item);dot.setPos(u*w,v*h);dot.setPen(QPen(Qt.PenStyle.NoPen));dot.setBrush(QBrush(QColor('#56334e')));dot.setToolTip(f'{names[k]} LED {i+1}');leds[k].append(dot)
-   for k,default in defaults.items():
-    info=items.get(k,{})
-    if not isinstance(info,dict):info={}
-    try:x,y,w,h,a=map(float,info.get('rect',default))
-    except (TypeError,ValueError):x,y,w,h,a=default
-    custom_points[k]=info.get('points',{}) if isinstance(info.get('points',{}),dict) else {}
-    item=scene.addRect(0,0,w*900,h*600,QPen(QColor('#966489')),QBrush(QColor('#302436')))
-    item.setPos(x*900,y*600);item.setTransformOriginPoint(w*450,h*300);item.setRotation(a);item.setFlags(moveflag|selectflag);item.setToolTip(names[k]);devices[k]=item;selector.addItem(names[k],k);rebuild(k)
-   def select_device():
-    k=selector.currentData();item=devices[k]
-    for spin in (width,height,angle):spin.blockSignals(True)
-    width.setValue(item.rect().width()/900);height.setValue(item.rect().height()/600);angle.setValue(round(item.rotation()))
-    for spin in (width,height,angle):spin.blockSignals(False)
-   def resize_device():
-    k=selector.currentData();item=devices[k];w=width.value()*900;h=height.value()*600
-    item.setRect(0,0,w,h);item.setTransformOriginPoint(w/2,h/2);item.setRotation(angle.value());rebuild(k)
-   def scene_selected():
-    for k,item in devices.items():
-     if item.isSelected():selector.setCurrentIndex(selector.findData(k));break
-   selector.currentIndexChanged.connect(select_device);scene.selectionChanged.connect(scene_selected)
-   for spin in (width,height,angle):spin.valueChanged.connect(resize_device)
-   select_device()
-   preview=QCheckBox('Animated visor preview');preview.setChecked(True);outer.addWidget(preview)
-   def animate():
-    positions=[dot.scenePos().x() for dots in leds.values() for dot in dots]
-    lo=min(positions,default=0.);hi=max(positions,default=1.)
-    age=time.monotonic()%3.2;progress=min(1.,(age%1.6)/1.2);direction=1 if age<1.6 else -1
-    u=(1-math.cos(math.pi*progress))/2;front=-.18+1.36*u
-    for dots in leds.values():
-     for dot in dots:
-      x=(dot.scenePos().x()-lo)/max(.001,hi-lo)
-      if direction<0:x=1-x
-      mix=max(0.,min(1.,(front-x)/.10+.5)) if preview.isChecked() else 0.
-      edge=max(0.,1-abs(x-front)/.12)*math.sin(math.pi*progress)*.48 if preview.isChecked() else 0.
-      a,b=((70,100,220),(244,120,215)) if direction>0 else ((244,120,215),(70,100,220))
-      rgb=[v+(w-v)*mix for v,w in zip(a,b)]
-      dot.setBrush(QBrush(QColor(*[round(v+(255-v)*edge) for v in rgb])))
-   timer=QTimer(editor);timer.timeout.connect(animate);timer.start(33)
-   buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);outer.addWidget(buttons)
-   def save_canvas():
-    result={'origin':data.get('origin',[.43,.65]),'devices':{k:{'rect':[i.pos().x()/900,i.pos().y()/600,i.rect().width()/900,i.rect().height()/600,i.rotation()],'points':custom_points[k]} for k,i in devices.items()}}
-    try:
-     root.mkdir(parents=True,exist_ok=True);tmp=target.with_suffix('.tmp');tmp.write_text(json.dumps(result,indent=2));tmp.replace(target)
-    except OSError as exc:QMessageBox.warning(editor,'Cannot save canvas',str(exc));return
-    editor.accept()
-   buttons.accepted.connect(save_canvas);buttons.rejected.connect(editor.reject)
-   editor.exec();timer.stop()
-  studio_button.clicked.connect(open_lighting_studio)
+  studio_button.clicked.connect(self.open_lighting_studio)
   path_button=QPushButton('Edit custom lighting path');features.addWidget(path_button)
   def edit_light_path():
    from PySide6.QtWidgets import QListWidget,QHBoxLayout
@@ -859,6 +779,13 @@ class Dashboard(QWidget):
    elif not self.spotify_target:self.audio_status='Waiting for Spotify audio'
   self.bars=self.spectrum.tick()
 
+ def stop_game_sync_on_exit(self):
+  if getattr(self,'_relaunching',False):return
+  pid=self.sync_status.get('pid')
+  if not isinstance(pid,int) and self.sync_process is not None and self.sync_process.poll() is None:pid=self.sync_process.pid
+  if isinstance(pid,int) and pid>0:
+   try:self.write_setting('dashboard-quit.request',dict(pid=pid,time=time.time()))
+   except OSError:pass
  def closeEvent(self, event):
   if getattr(self,'_closing_sakura',False):event.ignore();return
   self._closing_sakura=True
@@ -870,6 +797,7 @@ class Dashboard(QWidget):
   self.support_reply_monitor.close()
   self.notifications.close()
   self.media_bridge.stop();self.discord.disconnect();self.connect.closed=True
+  self.stop_game_sync_on_exit()
   self.sync_timer.stop()
   self.audio_timer.stop()
   self.chroma_timer.stop()
