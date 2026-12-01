@@ -17,7 +17,7 @@ from support_panel import support_panel, SupportReplyMonitor
 from source_volume import add_volume
 from discord_connection import DiscordConnection
 from feature_panels import read_profiles,profiles_panel,discord_panel
-from responsive_layout import paint_responsive
+from responsive_layout import paint_responsive,draw_fitted_text,draw_square_art,track_elapsed
 from PySide6.QtWidgets import QTableWidget,QTableWidgetItem,QFileDialog,QHeaderView
 from PySide6.QtGui import QPainterPath
 from PySide6.QtGui import QImage
@@ -683,29 +683,29 @@ class Dashboard(QWidget):
    return
   p=QPainter(self); p.setRenderHint(QPainter.Antialiasing); p.scale(self.width()/1920,self.height()/720); g=QLinearGradient(0,0,1920,720); self.accent=QColor(*(round(a+(b-a)*.10) for a,b in zip(self.accent.getRgb()[:3],target.getRgb()[:3])));g.setColorAt(0,QColor('#100b20'));g.setColorAt(1,self.accent.darker(430) if self.game_profile or self.display_options.get('album_theme',False) else QColor('#32132e'));p.fillRect(QRectF(0,0,1920,720),g)
   def text(x,y,w,h,s,size,color='#f5d9ef',weight=400):
-   p.setPen(QColor(color));f=QFont('Sans Serif',size);f.setWeight(QFont.Weight(weight));p.setFont(f);p.drawText(QRectF(x,y,w,h),Qt.AlignVCenter|Qt.AlignLeft,p.fontMetrics().elidedText(str(s),Qt.ElideRight,int(w)))
+   draw_fitted_text(p,QRectF(x,y,w,h),s,size*4/3,color,weight=weight)
   p.setPen(Qt.NoPen)
   for i,(x,y,v) in enumerate(self.petals if (self.game_profile.get('petals') if self.game_profile.get('petals') is not None else self.display_options.get('petals',True)) else []):
    petal=QColor(self.accent);petal.setAlpha(45);p.setBrush(petal);p.save();p.translate(x,y);p.rotate(y/4);p.drawEllipse(QRectF(-5,-2,10,4));p.restore();self.petals[i]=((x+v*.4)%1920,(y+v)%720,v)
   text(70,40,900,55,'桜  /  SAKURA',23,self.accent,500)
   with self.editor.section(p,'clock',QRectF(1300,14,550,76)):
    text(1300,14,550,76,time.strftime('%H:%M'),46)
-  with self.editor.section(p,'artwork',QRectF(70,150,200,200)) as artwork_map:
-   if not self.art.isNull():p.drawImage(QRectF(70,150,200,200),self.art)
-   else:p.fillRect(QRectF(70,150,200,200),QColor('#39253e'))
+  with self.editor.section(p,'artwork',QRectF(70,125,255,255)) as artwork_map:
+   draw_square_art(p,QRectF(70,125,255,255),self.art)
   title,artist=self.now_playing()
-  with self.editor.section(p,'track',QRectF(300,195,880,130)) as track_map:
-   text(300,195,880,90,title,40);text(300,280,880,45,artist,23,'#c393cc')
-  with self.editor.section(p,'playback',QRectF(300,330,880,60)) as playback_map:
+  with self.editor.section(p,'track',QRectF(365,170,815,145)) as track_map:
+   draw_fitted_text(p,QRectF(365,170,815,88),title,62,weight=600,marquee=track_elapsed(self,title))
+   draw_fitted_text(p,QRectF(365,260,815,48),artist,36,'#c393cc')
+  with self.editor.section(p,'playback',QRectF(365,330,815,60)) as playback_map:
    p.setBrush(QColor('#f5d9ef'));p.setPen(Qt.NoPen)
-   for x,direction in ((335,-1),(495,1)):
+   for x,direction in ((400,-1),(560,1)):
     path=QPainterPath();path.moveTo(x-12*direction,348);path.lineTo(x+9*direction,360);path.lineTo(x-12*direction,372);path.closeSubpath();p.drawPath(path);p.drawRoundedRect(QRectF(x+11*direction-2,348,4,24),1,1)
    if self.playing():
-    p.drawRoundedRect(QRectF(405,347,7,26),2,2);p.drawRoundedRect(QRectF(419,347,7,26),2,2)
+    p.drawRoundedRect(QRectF(470,347,7,26),2,2);p.drawRoundedRect(QRectF(484,347,7,26),2,2)
    else:
-    path=QPainterPath();path.moveTo(405,345);path.lineTo(430,360);path.lineTo(405,375);path.closeSubpath();p.drawPath(path)
-   text(550,330,630,60,(self.player.get('device') or {}).get('name','Spotify devices'),18,self.accent)
-  self.hit_regions={a:playback_map.mapRect(QRectF(*r)) for a,r in [('previous',(300,330,70,60)),('toggle',(380,330,70,60)),('next',(460,330,70,60)),('connections',(550,330,630,60))]}
+    path=QPainterPath();path.moveTo(470,345);path.lineTo(495,360);path.lineTo(470,375);path.closeSubpath();p.drawPath(path)
+   text(615,330,565,60,(self.player.get('device') or {}).get('name','Spotify devices'),18,self.accent)
+  self.hit_regions={a:playback_map.mapRect(QRectF(*r)) for a,r in [('previous',(365,330,70,60)),('toggle',(445,330,70,60)),('next',(525,330,70,60)),('connections',(615,330,565,60))]}
   lyrics=getattr(self,'lyrics_window',None)
   notice_active=(self.notifications.visible() or self.editor.active) and not self.editor.has_custom('notifications')
   if lyrics:
