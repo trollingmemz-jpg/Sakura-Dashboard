@@ -132,8 +132,11 @@ class MobileCompanion(QObject):
                 if payload:manual.setPlainText(payload);manual.show()
         reveal=QPushButton('Show manual pairing code');reveal.clicked.connect(lambda:(manual.setPlainText(payload),manual.show()));layout.addWidget(reveal)
         retry=QPushButton('Refresh pairing');retry.clicked.connect(generate);layout.addWidget(retry)
-        close=QPushButton('Close / pair later');close.clicked.connect(dlg.accept);layout.addWidget(close)
+        close=QPushButton('Close / pair later');close.clicked.connect(dlg.reject);layout.addWidget(close)
         def refresh():
             status.setText('Paired • '+self.message if (ROOT/'paired').exists() else self.message)
         timer=QTimer(dlg);timer.timeout.connect(refresh);timer.start(500)
-        generate();refresh();dlg.exec()
+        generate();refresh();result=dlg.exec();timer.stop()
+        if result==QDialog.DialogCode.Rejected:
+            from inline_panel import reopen_blossom
+            reopen_blossom(self.owner)
