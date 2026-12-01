@@ -70,7 +70,7 @@ class LightingColourWheel(QWidget):
 class Dashboard(QWidget):
  def __init__(self):
   super().__init__(); self.setWindowTitle('Sakura Dashboard'); self.resize(1280,480); self.setWindowFlags(Qt.Window); self.bars=[0]*80; self.stats=(0,0,'—','—'); self.track=('Nothing playing',''); self.petals=[(random.random()*1920,random.random()*720,random.uniform(.2,1.2)) for _ in range(45)]
-  self.sync_root=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'Sakura'/'state';self.sync_root.mkdir(parents=True,exist_ok=True); self.sync_status={}; self.sync_started=False; self.sync_error=''; self.sync_timer=QTimer(self); self.sync_timer.timeout.connect(self.refresh_sync); self.sync_timer.start(1000); self.refresh_sync(); self.ensure_sync()
+  self.sync_root=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'Sakura'/'state';self.sync_root.mkdir(parents=True,exist_ok=True); self.sync_status={}; self.sync_started=False; self.sync_process=None; self.sync_retry_at=0.; self.sync_error=''; self.sync_timer=QTimer(self); self.sync_timer.timeout.connect(self.refresh_sync); self.sync_timer.start(1000); self.refresh_sync(); self.ensure_sync()
   self.discord=DiscordConnection();self.game_profile={};self.hit_regions={}
   self.connect=Connect(self.sync_root);self.media=LocalMedia();self.updater=Updater(self.sync_root);self.media_key=None
   self.mobile=MobileCompanion(self)
@@ -145,15 +145,19 @@ class Dashboard(QWidget):
    state=json.loads((self.sync_root/'dashboard-status.json').read_text())
    self.sync_status=state if abs(time.time()-state['time'])<5 else {}
   except (OSError,ValueError,KeyError,TypeError):self.sync_status={}
+  if not self.sync_status and not getattr(self,'_closing_sakura',False) and time.monotonic()>=self.sync_retry_at:
+   if self.sync_process is not None and self.sync_process.poll() is not None:self.sync_started=False;self.sync_process=None
+   if not self.sync_started:self.ensure_sync()
  def ensure_sync(self):
   if self.sync_status or self.sync_started:return
+  self.sync_retry_at=time.monotonic()+3
   root=Path(__file__).resolve().parent/'game_sync'
   python=Path(sys.executable); entry=root/'app.py'
   if getattr(sys,'frozen',False):root=Path(sys.executable).resolve().parent;python=Path(sys.executable);entry=python
   if not python.is_file() or not entry.is_file():
    self.sync_error='Game Sync installation not found';return
   try:
-   subprocess.Popen(([str(python),'--game-sync','--background'] if getattr(sys,'frozen',False) else [str(python),str(entry),'--background']),cwd=root,creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+   self.sync_process=subprocess.Popen(([str(python),'--game-sync','--background'] if getattr(sys,'frozen',False) else [str(python),str(entry),'--background']),cwd=root,creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
    self.sync_started=True
   except OSError as e:self.sync_error=str(e)
  def open_sync_settings(self):
@@ -363,7 +367,7 @@ class Dashboard(QWidget):
   def relaunch():
    try:
     subprocess.Popen([sys.executable] if getattr(sys,'frozen',False) else [sys.executable,str(Path(__file__).resolve())],creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    dlg.accept();self.request_quit()
+    self._relaunching=True;dlg.accept();self.request_quit()
    except OSError as e:log.setText(str(e))
   def history():
    panel=InlinePanel(self);panel.setWindowTitle('Notifications');items=QVBoxLayout(panel)
@@ -641,6 +645,13 @@ class Dashboard(QWidget):
    try:self.write_setting('dashboard-chroma.json',dict(enabled=True,heartbeat=time.time(),color=list(self.theme_target().getRgb()[:3]),bars=[float(v) for v in self.bars],rate=self.display_options.get('fps',60)))
    except OSError:pass
 
+ def stop_game_sync_on_exit(self):
+  if getattr(self,'_relaunching',False):return
+  pid=self.sync_status.get('pid')
+  if not isinstance(pid,int) and self.sync_process is not None and self.sync_process.poll() is None:pid=self.sync_process.pid
+  if isinstance(pid,int) and pid>0:
+   try:self.write_setting('dashboard-quit.request',dict(pid=pid,time=time.time()))
+   except OSError:pass
  def closeEvent(self, event):
   if getattr(self,'_closing_sakura',False) or getattr(self,'_close_prompt_open',False):event.ignore();return
   if not getattr(self,'_force_quit',False):
@@ -675,9 +686,7 @@ class Dashboard(QWidget):
   self.poll_stop.set();self.support_reply_monitor.close();self.notifications.close()
   if getattr(self,'lyrics_window',None):self.lyrics_window.close()
   self.discord.disconnect();self.connect.closed=True;self.win_audio.closed=True;self.media.closed=True
-  if self.sync_status:
-   try:self.write_setting('dashboard-advanced.request',dict(action='quit'))
-   except OSError:pass
+  self.stop_game_sync_on_exit()
   self.sync_timer.stop()
   self.audio_timer.stop()
   if self.capture.state() != QProcess.NotRunning:
