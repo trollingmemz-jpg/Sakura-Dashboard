@@ -466,6 +466,9 @@ def main():
                 save(CONFIG/'visualiser-status.json',dict(status=state['status'],heartbeat=time.time(),challenge=state.get('challenge',{}),backends=state.get('backends',{}),backend_mode=state.get('backend_mode','Starting')));state['visualiser_published']=time.monotonic()
         if state['active'] and released():
             payload=dict(p,heartbeat=time.time())
+            # Advertise only devices that actually have an active lighting output.
+            for k in rows:
+                payload[k]=dict(p[k],enabled=bool(p[k].get('enabled') and k in state.get('backends',{})))
             if time.monotonic()-state.get('published',0)>=1:
                 save(mobile_status,payload);state['published']=time.monotonic()
         else:mobile_status.unlink(missing_ok=True)
@@ -473,7 +476,7 @@ def main():
     timer=QTimer(win);timer.timeout.connect(tick);timer.start(150)
     def worker():
         native=None; native_mode=native_engine_path() is not None and os.environ.get('SAKURA_RGB_BACKEND')!='legacy'
-        outputs={}; groups=[]; retired=[]; verification='full';minimal_devices=set();verification_checked=-100.
+        outputs={}; groups=[]; retired=[]; verification='full';minimal_devices=set();ram_enabled=None;verification_checked=-100.
         client=None; mouse_client=None;mouse_device=None;mouse_retry=0.;mouse_error=''; devices={}; last={};retry=0
         def disconnect():
             nonlocal client,devices,native
@@ -513,6 +516,9 @@ def main():
             if now-verification_checked>=.5:
                 verification_checked=now
                 config=read(SYNC.with_name('dashboard-display.json'),{})
+                requested_ram=os.environ.get('SAKURA_RAM_TEST')=='1' or (isinstance(config,dict) and config.get('native_ram') is True)
+                if requested_ram!=ram_enabled:
+                    ram_enabled=requested_ram;disconnect();retry=now
                 requested='cached' if isinstance(config,dict) and config.get('rgb_verification')=='cached' else 'full'
                 raw_minimal=config.get('rgb_minimal_devices',[]) if isinstance(config,dict) else []
                 requested_minimal=set(k for k in ('keyboard','mouse','ram') if isinstance(raw_minimal,list) and k in raw_minimal)
@@ -522,7 +528,7 @@ def main():
             if native_mode and native is None and not retired and now>=retry:
                 retry=now+5
                 try:
-                    native=load_native();native.verification_mode=verification;native.minimal_devices=set(minimal_devices)
+                    native=load_native();native.ram_enabled=ram_enabled;native.verification_mode=verification;native.minimal_devices=set(minimal_devices)
                     result=native.initialise()
                     if result['status']!='ready':raise RuntimeError('Native engine: '+result['status']+'; '+ '; '.join(native.notes))
                     ram=[]
