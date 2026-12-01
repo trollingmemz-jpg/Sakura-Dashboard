@@ -3,13 +3,60 @@ from PySide6.QtCore import Qt,QRectF,QPointF
 from PySide6.QtGui import QPainter,QColor,QFont,QLinearGradient,QPen
 import time
 from live_lyrics import paint_lyrics
+def draw_fitted_text(p, rect, value, size, color='#f5d9ef', align=Qt.AlignLeft, weight=400, marquee=None):
+ # Map the slot into widget coordinates; never stretch glyphs with the layout.
+ target=p.worldTransform().mapRect(rect)
+ if target.width()<1 or target.height()<1:return
+ scale=min(target.width()/max(1,rect.width()),target.height()/max(1,rect.height()))
+ preferred=max(10,round(size*scale))
+ p.save();p.resetTransform();p.setClipRect(target,Qt.ClipOperation.IntersectClip)
+ f=QFont('Sans Serif');f.setWeight(QFont.Weight(weight));s=str(value)
+ pixels=preferred
+ while pixels>1:
+  f.setPixelSize(pixels);p.setFont(f);metrics=p.fontMetrics()
+  if metrics.height()<=target.height():break
+  pixels-=1
+ if marquee is None:
+  floor=max(10,round(pixels*.72))
+  while pixels>floor and metrics.horizontalAdvance(s)>target.width():
+   pixels-=1;f.setPixelSize(pixels);p.setFont(f);metrics=p.fontMetrics()
+  s=metrics.elidedText(s,Qt.ElideRight,max(1,int(target.width())))
+ p.setPen(QColor(color))
+ width=metrics.horizontalAdvance(s)
+ if marquee is not None and width>target.width():
+  distance=width-target.width()
+  travel=distance/38.;phase=marquee%(travel*2+3.)
+  offset=0. if phase<1.5 else min(distance,(phase-1.5)*38.) if phase<1.5+travel else distance if phase<3.+travel else max(0.,distance-(phase-3.-travel)*38.)
+  p.drawText(QRectF(target.x()-offset,target.y(),width+4,target.height()),Qt.AlignVCenter|Qt.AlignLeft,s)
+ else:p.drawText(target,Qt.AlignVCenter|align,s)
+ p.restore()
+
+def track_elapsed(o,title):
+ now=time.monotonic()
+ if getattr(o,'_marquee_title',None)!=title:
+  o._marquee_title=title;o._marquee_start=now
+ return now-o._marquee_start
+
+def draw_square_art(p, rect, art):
+ target=p.worldTransform().mapRect(rect)
+ side=min(target.width(),target.height())
+ if side<1:return
+ square=QRectF(target.center().x()-side/2,target.center().y()-side/2,side,side)
+ p.save();p.resetTransform()
+ p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform,True)
+ if art.isNull():p.fillRect(square,QColor('#39253e'))
+ else:
+  ratio=min(side/art.width(),side/art.height());aw=art.width()*ratio;ah=art.height()*ratio
+  p.drawImage(QRectF(square.center().x()-aw/2,square.center().y()-ah/2,aw,ah),art)
+ p.restore()
+
 def paint_responsive(o):
  p=QPainter(o);p.setRenderHint(QPainter.Antialiasing)
  w,h=o.width(),o.height();portrait=w<h;pad=max(12,min(w,h)*.045)
  accent=o.accent;g=QLinearGradient(0,0,w,h);g.setColorAt(0,QColor('#100b20'));g.setColorAt(1,accent.darker(430));p.fillRect(o.rect(),g)
  o.hit_regions={}
  def text(x,y,ww,hh,s,size,color='#f5d9ef',align=Qt.AlignLeft):
-  f=QFont('Sans Serif');f.setPixelSize(max(10,int(size)));p.setFont(f);p.setPen(QColor(color));p.drawText(QRectF(x,y,max(1,ww),hh),Qt.AlignVCenter|align,p.fontMetrics().elidedText(str(s),Qt.ElideRight,max(1,int(ww))))
+  draw_fitted_text(p,QRectF(x,y,ww,hh),s,size,color,align)
  def button(x,y,ww,hh,label,action):
   r=QRectF(x,y,ww,hh);text(x+4,y,ww-8,hh,label,min(18,hh*.55),accent,Qt.AlignHCenter);o.hit_regions[action]=r
  def stats(x,y,ww,hh):
@@ -43,25 +90,21 @@ def paint_responsive(o):
  cap_y=bottom-30-cap_h
  cap_rect=None
  if portrait:
-  aw=min(w-2*pad,space*.34,360);ax=(w-aw)/2;ay=top
+  aw=min(w-2*pad,space*.37,420);ax=(w-aw)/2;ay=top
   tx=pad;ty=ay+aw+8;tw=w-2*pad
   sy=ty+max(110,134*max(.75,min(1.45,h/720)));sh=max(45,(bottom-sy)*.58);sx=pad;sw=tw
   vy=sy+sh+4;vh=max(0,bottom-vy-38);vx=pad;vw=tw
  else:
-  aw=min(space*.32,w*.16);ax=pad;ay=top
-  tx=ax+aw+pad;ty=top;tw=max(50,w*.59-tx)
+  aw=min(space*.52,w*.23);ax=pad;ay=top
+  tx=ax+aw+pad;ty=top;tw=max(50,w*.61-tx)
   sx=w*.64;sy=top;sw=w-pad-sx;sh=space*.70
   vx=pad;vy=top+max(aw,134*max(.75,min(1.45,h/720)))+16;vw=w*.59-pad;vh=max(0,bottom-vy-38)
  with o.editor.section(p,'artwork',QRectF(ax,ay,aw,aw)) as artwork_map:
-  art=o.art
-  if not art.isNull():
-   scaled=art.scaled(int(aw),int(aw),Qt.KeepAspectRatio,Qt.SmoothTransformation);p.drawImage(QPointF(ax+(aw-scaled.width())/2,ay+(aw-scaled.height())/2),scaled)
-  else:p.fillRect(QRectF(ax,ay,aw,aw),QColor('#39253e'))
+  draw_square_art(p,QRectF(ax,ay,aw,aw),o.art)
  unit=max(.75,min(1.45,h/720))
  with o.editor.section(p,'track',QRectF(tx,ty,tw,96*unit)) as track_map:
-  text(tx,ty,tw,24*unit,'',15*unit,accent)
-  text(tx,ty+26*unit,tw,40*unit,title,min(36*unit,tw*.10))
-  text(tx,ty+68*unit,tw,28*unit,artist,min(22*unit,tw*.07),'#c393cc')
+  draw_fitted_text(p,QRectF(tx,ty,tw,57*unit),title,44*unit,weight=600,marquee=track_elapsed(o,title))
+  draw_fitted_text(p,QRectF(tx,ty+59*unit,tw,34*unit),artist,27*unit,'#c393cc')
  with o.editor.section(p,'playback',QRectF(tx,ty+98*unit,tw,36*unit)) as playback_map:
   bw=min(48*unit,(tw-12)/3)
   for i,(label,action) in enumerate([('‹','previous'),('Ⅱ' if o.playing() else '▶','toggle'),('›','next')]):button(tx+i*(bw+6),ty+98*unit,bw,36*unit,label,action)
