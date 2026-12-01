@@ -41,6 +41,8 @@ class MediaPage(QWidget):
  def finished(self):
   if self.closing:
    self.timer.stop();self.owner.media_page=None;self.hide();self.deleteLater()
+   from inline_panel import reopen_blossom
+   reopen_blossom(self.owner)
   else:self.ready=True;self.library.show();self.discovery.show();self.update()
  def fold(self):
   if self.closing:return
