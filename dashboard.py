@@ -352,6 +352,9 @@ class Dashboard(QWidget):
     except OSError:QMessageBox.warning(dlg,'Support report','Unable to save report.')
   generate.clicked.connect(start);copy.clicked.connect(lambda:QApplication.clipboard().setText(report.toPlainText()));save.clicked.connect(export)
   timer=QTimer(dlg);timer.timeout.connect(check);timer.start(150);start();outcome=dlg.exec();timer.stop()
+  if not attach and outcome==QDialog.DialogCode.Rejected:
+   from inline_panel import reopen_blossom
+   reopen_blossom(self)
   if use and use.isEnabled() and outcome==QDialog.DialogCode.Accepted:return report.toPlainText()
 
  def open_system(self):
