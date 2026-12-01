@@ -171,11 +171,11 @@ class Dashboard(QWidget):
     if choice==5:
      QTimer.singleShot(0,self.hide_to_tray);return
     groups=[
-     [('Lighting settings',lambda:self.open_settings(1))],
+     [('Sakura RGB Engine',self.open_rgb_settings),('Lighting settings',lambda:self.open_settings(1))],
      [('Spotify & Game Sync',self.open_player)],
      [('Discord',self.open_discord)],
      [('Display settings',lambda:self.open_settings(2)),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Show lyrics',self.open_lyrics),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
-     [('System settings',self.open_system),('Updates',self.open_updates),('Exit Sakura',self.close)]
+     [('System settings',self.open_system),('Optional features',self.open_rgb_settings),('Updates',self.open_updates),('Exit Sakura',self.close)]
     ]
     if choice<0:return
     options=groups[choice]
@@ -452,7 +452,7 @@ class Dashboard(QWidget):
  def open_rgb_settings(self):
   self.open_settings(1)
  def open_settings(self,index=0):
-  dlg=InlinePanel(self);dlg.setWindowTitle('Sakura • Settings');dlg.setMinimumWidth(560)
+  dlg=InlinePanel(self);dlg.setWindowTitle('Sakura • Optional features' if index==1 else 'Sakura • Settings');dlg.setMinimumWidth(560)
   dlg.setStyleSheet('QDialog{background:#201329;color:#f5d9ef} QLabel,QCheckBox{color:#f5d9ef} QPushButton,QComboBox{background:#39253e;color:#f5d9ef;padding:8px;border-radius:5px}')
   outer=QVBoxLayout(dlg);tabs=QTabWidget();outer.addWidget(tabs)
   general=QWidget();g=QFormLayout(general);tabs.addTab(general,'Game Sync');tabs.setTabVisible(0,index==0)
@@ -517,10 +517,41 @@ class Dashboard(QWidget):
      if c.isValid():colors[k]=c;paint_button(b,c)
    btn.clicked.connect(choose);form.addRow(label,btn)
   checks={}
-  for key,label in [('keyboard','Keyboard'),('ram','Both RAM sticks'),('mouse','Harpoon mouse')]:
+  for key,label in [('keyboard','Keyboard'),('ram','RAM'),('mouse','Mouse')]:
    box=QCheckBox(label);box.setChecked(bool(profile.get(key,legacy.get('rgb_'+key,True))));checks[key]=box;layout.addWidget(box)
-  native_hid=QCheckBox('Use native HID for K55 CORE and wired Harpoon (beta)');native_hid.setChecked(bool(profile.get('native_hid',False)));layout.addWidget(native_hid)
-  native_hint=QLabel('Close iCUE and disable these devices in OpenRGB before enabling native HID. RAM and other devices use OpenRGB.');native_hint.setWordWrap(True);layout.addWidget(native_hint)
+  engine_title=QLabel('Sakura RGB Engine (Windows beta)');engine_title.setStyleSheet('font-weight:bold;color:#f478d7');layout.addWidget(engine_title)
+  native_hid=QCheckBox('Enable native Sakura RGB Engine');native_hid.setChecked(bool(profile.get('native_hid',False)));layout.addWidget(native_hid)
+  native_hint=QLabel('Native output currently supports K55 CORE and wired Harpoon RGB only. Close iCUE and disable these devices in OpenRGB before enabling it. With native output disabled, keyboard and mouse use OpenRGB; RAM always uses OpenRGB. Other Corsair models are discovery-only below.');native_hint.setWordWrap(True);layout.addWidget(native_hint)
+  engine_status=QLabel();engine_status.setWordWrap(True);layout.addWidget(engine_status)
+  def update_engine_status():engine_status.setText('Current RGB output: '+str(self.sync_status.get('rgb','Waiting for Game Sync')))
+  update_engine_status();engine_timer=QTimer(dlg);engine_timer.timeout.connect(update_engine_status);engine_timer.start(500)
+  scan_result=QLabel('Scanning connected Corsair HID devices…');scan_result.setWordWrap(True);layout.addWidget(scan_result)
+  scan_button=QPushButton('Rescan Corsair devices');layout.addWidget(scan_button)
+  results=[]
+  scan_timer=QTimer(dlg)
+  def finish_scan():
+   if not results:return
+   scan_timer.stop();scan_result.setText(results.pop());scan_button.setEnabled(True)
+  scan_timer.timeout.connect(finish_scan)
+  def scan_devices():
+   scan_button.setEnabled(False);scan_result.setText('Scanning connected Corsair HID devices…')
+   def worker():
+    try:
+     import hid
+     devices={}
+     for row in hid.enumerate(0x1b1c,0):
+      if row.get('vendor_id')!=0x1b1c:continue
+      pid=row.get('product_id',0);name=row.get('product_string') or 'Corsair HID device'
+      devices.setdefault(pid,name)
+     lines=[]
+     for pid,name in sorted(devices.items()):
+      support='native candidate (K55 CORE)' if pid==0x1bfe else 'native candidate (Harpoon RGB)' if pid==0x1b3c else 'discovery only'
+      lines.append(f'{name} — VID 1B1C, PID {pid:04X} — {support}')
+     results.append('\n'.join(lines) if lines else 'No Corsair HID devices detected.')
+    except Exception as exc:results.append('HID discovery unavailable: '+str(exc))
+   threading.Thread(target=worker,daemon=True).start();scan_timer.start(100)
+  scan_button.clicked.connect(scan_devices)
+  if index==1:scan_devices()
   hint=QLabel('Automatic mode follows game detection. Manual mode overrides game lighting only. Brightness 0 turns selected LEDs black; Off releases control.');hint.setWordWrap(True);layout.addWidget(hint)
   buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel);buttons.accepted.connect(dlg.accept);buttons.rejected.connect(dlg.reject);outer.addWidget(buttons)
   result=dlg.exec()
