@@ -212,18 +212,24 @@ def open_studio(parent,root=None):
         c=theme if chroma and not d.get('mobile_override') else QColor(d.get('color',theme.name()))
         if not c.isValid():c=theme
         originals[k]=tuple(c.getRgb()[:3])
-    started=time.monotonic()
+    waves=[];next_sweep=time.monotonic();leg=0
     def animate():
-        nonlocal last_status
-        elapsed=time.monotonic()-started;travel=duration.value();cycle=travel+.35
-        leg=int(elapsed/cycle);progress=min(1,(elapsed%cycle)/travel)
-        reverse=direction.currentIndex()==2 or (direction.currentIndex()==0 and leg%2==1)
+        nonlocal last_status,next_sweep,leg
+        now=time.monotonic();travel=duration.value()
+        waves[:]=[w for w in waves if now-w[0]<w[1]]
+        if play.isChecked() and now>=next_sweep:
+            reverse=direction.currentIndex()==2 or (direction.currentIndex()==0 and leg%2==1)
+            waves.append((now,travel,-1 if reverse else 1));leg+=1;next_sweep=now+max(.18,travel*.7)
+        elif not play.isChecked():waves.clear();next_sweep=now
         coords=canvas_positions(current_layout(),inventory)
         selected=selector.currentData();selected_led=zone.currentData();hardware_frames={}
         for k,item in devices.items():
             bounds=item.sceneBoundingRect();label=labels[k];label.setPos(bounds.center().x()-label.boundingRect().width()/2,max(0,bounds.top()-label.boundingRect().height()-4))
             original=originals[k]
-            values=visor_highlight(original,progress,coords.get(k,[.5]*inventory[k]),-1 if reverse else 1) if play.isChecked() else [original]*inventory[k]
+            values=[original]*inventory[k]
+            for started,travel,sweep_direction in waves:
+                layer=visor_highlight(original,(now-started)/travel,coords.get(k,[.5]*inventory[k]),sweep_direction)
+                values=[tuple(max(a,b) for a,b in zip(old,new)) for old,new in zip(values,layer)]
             hardware_frames[k]=values
             for i,(dot,rgb) in enumerate(zip(dots[k],values)):
                 dot.setBrush(QBrush(QColor(*rgb)));dot.setPen(QPen(QColor('#ffffff'),1.5) if k==selected and i==selected_led else QPen(Qt.PenStyle.NoPen))
