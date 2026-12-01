@@ -80,7 +80,12 @@ def paint_responsive(o):
  text(pad,pad,w*.5-pad,40,'桜 / SAKURA',min(25,w*.055),accent)
  with o.editor.section(p,'clock',QRectF(w*.5,pad,w*.5-pad,40)):
   text(w*.5,pad,w*.5-pad,40,time.strftime('%H:%M'),min(38,w*.075),align=Qt.AlignRight)
- top=pad+56;bottom=h-pad-48;space=max(100,bottom-top)
+ date_width=w*.5-pad
+ with o.editor.section(p,'date',QRectF(w*.5,pad+39,date_width,25)):
+  date=time.strftime('%A  •  %d %B' if date_width>=230 else '%a  •  %d %b')
+  text(w*.5,pad+39,date_width,25,date,16,'#a982b5',Qt.AlignRight)
+ top=pad+72;bottom=h-pad-48;space=max(100,bottom-top)
+ unit=max(.65,min(1.45,h/720))
  lyrics=getattr(o,'lyrics_window',None)
  notice=getattr(o,'notifications',None)
  active=bool(notice and (notice.visible() or o.editor.active))
@@ -92,23 +97,25 @@ def paint_responsive(o):
  if portrait:
   aw=min(w-2*pad,space*.37,420);ax=(w-aw)/2;ay=top
   tx=pad;ty=ay+aw+8;tw=w-2*pad
-  sy=ty+max(110,134*max(.75,min(1.45,h/720)));sh=max(45,(bottom-sy)*.58);sx=pad;sw=tw
+  sy=ty+max(110,170*unit);sh=max(45,(bottom-sy)*.58);sx=pad;sw=tw
   vy=sy+sh+4;vh=max(0,bottom-vy-38);vx=pad;vw=tw
  else:
   aw=min(space*.52,w*.23);ax=pad;ay=top
   tx=ax+aw+pad;ty=top;tw=max(50,w*.61-tx)
   sx=w*.64;sy=top;sw=w-pad-sx;sh=space*.70
-  vx=pad;vy=top+max(aw,134*max(.75,min(1.45,h/720)))+16;vw=w*.59-pad;vh=max(0,bottom-vy-38)
+  vx=pad;vy=top+max(aw,170*unit)+16;vw=w*.59-pad;vh=max(0,bottom-vy-38)
  with o.editor.section(p,'artwork',QRectF(ax,ay,aw,aw)) as artwork_map:
   draw_square_art(p,QRectF(ax,ay,aw,aw),o.art)
- unit=max(.75,min(1.45,h/720))
  with o.editor.section(p,'track',QRectF(tx,ty,tw,96*unit)) as track_map:
   draw_fitted_text(p,QRectF(tx,ty,tw,57*unit),title,44*unit,weight=600,marquee=track_elapsed(o,title))
   draw_fitted_text(p,QRectF(tx,ty+59*unit,tw,34*unit),artist,27*unit,'#c393cc')
- with o.editor.section(p,'playback',QRectF(tx,ty+98*unit,tw,36*unit)) as playback_map:
-  bw=min(48*unit,(tw-12)/3)
+ with o.editor.section(p,'playback',QRectF(tx,ty+98*unit,tw,68*unit)) as playback_map:
+  bw=min(48*unit,max(1,(tw-12)/3))
   for i,(label,action) in enumerate([('‹','previous'),('Ⅱ' if o.playing() else '▶','toggle'),('›','next')]):button(tx+i*(bw+6),ty+98*unit,bw,36*unit,label,action)
- for action in ('previous','toggle','next'):
+  device_rect=QRectF(tx,ty+137*unit,tw,29*unit)
+  draw_fitted_text(p,device_rect,o.spotify_device_label(),18*unit,accent)
+  o.hit_regions['connections']=device_rect
+ for action in ('previous','toggle','next','connections'):
   if action in o.hit_regions:o.hit_regions[action]=playback_map.mapRect(o.hit_regions[action])
  if active:
   if portrait or lyrics:
@@ -140,8 +147,6 @@ def paint_responsive(o):
     bh=max(2,min(1,b)*vh);p.setPen(Qt.NoPen);c=QColor(accent);c.setAlpha(185);p.setBrush(c);p.drawRoundedRect(QRectF(vx+i*vw/80,vy+vh-bh,max(1,vw/80*.38),bh),2,2)
  game=o.sync_status.get('detected_game','Desktop');voice=o.discord.state.get('channel','')
  text(pad,bottom-30,w-2*pad,24,('Game: '+game if game!='Desktop' else '')+('  •  Voice: '+voice if voice else ''),12,'#a982b5')
- bw=min(95,(w-2*pad-60)/3)
- for i,(label,action) in enumerate([('Music','connections'),('Discord','discord')]):button(pad+i*(bw+6),h-pad-36,bw,36,label,action)
  from bloom import paint_settings_petal
  o.hit_regions['settings']=o.settings_hit=paint_settings_petal(p,w-pad-18,h-pad-18,18,accent)
  if notice:
