@@ -251,6 +251,9 @@ def open_studio(parent,root=None):
         except OSError as exc:QMessageBox.warning(editor,'Cannot save layout',str(exc));return
         editor.accept()
     buttons.accepted.connect(commit);buttons.rejected.connect(editor.reject)
-    try:editor.exec()
+    try:result=editor.exec()
     finally:
         timer.stop();transmit();preview_socket.close()
+    if result==QDialog.DialogCode.Rejected:
+        from inline_panel import reopen_blossom
+        reopen_blossom(parent)
