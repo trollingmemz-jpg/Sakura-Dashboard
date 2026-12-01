@@ -8,7 +8,7 @@ branch=beta
 mkdir -p "$work"
 cd "$work"
 git clone --no-checkout https://github.com/trollingmemz-jpg/Sakura-Game-Sync.git game-sync
-git -C game-sync checkout --detach df497eb668bc452d3fa4e6e997d57afe705c612c
+git -C game-sync checkout --detach 04d2edf69b8a030ad117bb05b4e958d141cc46cf
 git clone --no-checkout https://github.com/altdesktop/playerctl.git playerctl
 git -C playerctl checkout --detach e5304e9dc9a0c0c32b3689c3f141cf266d27f59c
 git clone --depth 1 --branch krb5-1.22.1-final https://github.com/krb5/krb5.git krb5
