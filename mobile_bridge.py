@@ -12,10 +12,12 @@ import socket
 import ssl
 import subprocess
 import time
+import threading
 
 ROOT = Path.home() / '.config/sakura-mobile'
 LIGHT = Path.home() / '.config/sakura-lighting'
 SYNC = Path.home() / '.config/sakura-game-sync/dashboard-rgb.json'
+LIGHT_COMMAND_LOCK=threading.Lock()
 
 def run(*args):
     return subprocess.check_output(args, text=True, timeout=2).strip()
@@ -148,9 +150,11 @@ def command(data):
         if not any(p.get(k,{}).get('enabled') for k in keys):
             raise RuntimeError('Lighting unavailable')
         pending=LIGHT/'mobile-command.json'
-        if pending.exists():
-            raise RuntimeError('Lighting busy')
-        atomic(pending,{'device':device,'color':color,'brightness':level})
+        with LIGHT_COMMAND_LOCK:
+            deadline=time.monotonic()+.8
+            while pending.exists() and time.monotonic()<deadline:time.sleep(.025)
+            if pending.exists():raise RuntimeError('Lighting busy')
+            atomic(pending,{'device':device,'color':color,'brightness':level})
     else:
         raise ValueError('Unknown action')
 
