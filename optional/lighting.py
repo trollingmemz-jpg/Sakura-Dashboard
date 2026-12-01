@@ -148,6 +148,20 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
         energy=level(0,20) if key=='ram1' else level(20,65)
         return [rgb(max(0.,min(1.,energy*count-i))) for i in range(count)]
     return [rgb(level(i*80//count,max(i*80//count+1,(i+1)*80//count))) for i in range(count)]
+def canvas_led_point(key,index,count):
+    # K55 CORE exposes ten horizontal lighting zones, not ten individual keys.
+    if key=='keyboard':
+        if count<=10:return (index+.5)/count,.5
+        cols=max(1,math.ceil(count/5));rows=math.ceil(count/cols)
+        return (index%cols+.5)/cols,(index//cols+.5)/rows
+    return .5,(index+.5)/count
+
+def visor_duration(layout):
+    try:
+        value=float(layout.get('visor_duration',1.2))
+        return max(.25,min(3.,value)) if math.isfinite(value) else 1.2
+    except (AttributeError,ValueError,TypeError):return 1.2
+
 def canvas_positions(layout,counts):
     defaults={'keyboard':[.10,.55,.62,.22,0],'mouse':[.79,.54,.10,.22,0],'ram1':[.68,.13,.045,.30,0],'ram2':[.76,.13,.045,.30,0]}
     if not isinstance(layout,dict):layout={}
@@ -158,20 +172,22 @@ def canvas_positions(layout,counts):
         if n<=0 or k not in defaults:continue
         item=items.get(k,{})
         if not isinstance(item,dict):item={}
-        try:x,y,w,h,angle=map(float,item.get('rect',defaults[k]))
+        try:
+            x,y,w,h,angle=map(float,item.get('rect',defaults[k]))
+            if not all(math.isfinite(v) for v in (x,y,w,h,angle)):raise ValueError()
         except (ValueError,TypeError):x,y,w,h,angle=defaults[k]
         a=math.radians(angle);cs=math.cos(a);sn=math.sin(a)
         custom=item.get('points',{})
         if not isinstance(custom,dict):custom={}
         for i in range(n):
-            if k=='keyboard':
-                cols=max(1,math.ceil(n/5));rows=math.ceil(n/cols)
-                u=(i%cols+.5)/cols;v=(i//cols+.5)/rows
-            else:u=.5;v=(i+.5)/n
-            try:u,v=map(float,custom.get(str(i),[u,v]))
+            u,v=canvas_led_point(k,i,n)
+            try:
+                cu,cv=map(float,custom.get(str(i),[u,v]))
+                if math.isfinite(cu) and math.isfinite(cv):u,v=max(0,min(1,cu)),max(0,min(1,cv))
             except (ValueError,TypeError):pass
-            dx=(u-.5)*w;dy=(v-.5)*h
-            px=x+w/2+dx*cs-dy*sn;py=y+h/2+dx*sn+dy*cs
+            # The editor is 900x600; rotation occurs in scene pixels.
+            dx=(u-.5)*w;dy=(v-.5)*h*(600/900)
+            px=x+w/2+dx*cs-dy*sn
             points.setdefault(k,{})[i]=px
     flat=[x for p in points.values() for x in p.values()]
     lo=min(flat,default=0.);hi=max(flat,default=1.)
@@ -253,12 +269,13 @@ def visor_frame(old,new,progress,brightness,direction=1,positions=None):
     """Sweep a narrow illuminated leading edge across the LED order."""
     if progress>=1 or len(old)!=len(new):return new
     t=max(0.,progress);u=(1-math.cos(math.pi*t))/2
-    if len(new)==1:
+    valid_positions=positions is not None and len(positions)==len(new)
+    if len(new)==1 and not valid_positions:
         return [tuple(round(a+(b-a)*u) for a,b in zip(old[0],new[0]))]
     front=-.18+1.36*u
     result=[]
     for i,(a,b) in enumerate(zip(old,new)):
-        x=i/max(1,len(new)-1)
+        x=positions[i] if valid_positions else i/max(1,len(new)-1)
         if direction<0:x=1-x
         mix=max(0.,min(1.,(front-x)/.10+.5))
         edge=max(0.,1-abs(x-front)/.12)*math.sin(math.pi*t)*.48
@@ -492,7 +509,7 @@ def main():
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
         write_ms={};maintenance_ms=0.
-        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
+        multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge()
         while not halt.wait(max(0.,deadline-time.monotonic())):
             now=time.monotonic();deadline=now+(1/rate if headless else 1/30 if transitions else .12)
             if not state['active'] or not released():
@@ -622,6 +639,9 @@ def main():
             if effect_name=='Custom path' and now-path_checked>=.5:
                 path_segments=read(CONFIG/'light-path.json',[]);path_checked=now
             enabled_counts={k:n for k,n in counts.items() if p.get(k,{}).get('enabled')}
+            if canvas_layout!=visor_layout_cache or enabled_counts!=visor_counts_cache:
+                visor_positions=canvas_positions(canvas_layout,enabled_counts);visor_layout_cache=canvas_layout;visor_counts_cache=enabled_counts.copy()
+            travel=visor_duration(canvas_layout)
             path_positions=build_light_path(path_segments,enabled_counts) if effect_name=='Custom path' else ripple_canvas_positions(canvas_layout,enabled_counts) if effect_name=='Canvas ripple' else {}
             calibration=read(CONFIG/'visor-calibration-request.json',{})
             cal_zone=None
@@ -666,9 +686,9 @@ def main():
                     rgb=frame(base,effect,power,now);values=[rgb]*(1 if k=='mouse' else len(devices[k].leds) if k in devices else 0)
                 if not values:continue
                 if k in transitions:
-                    started,old_values,direction=transitions[k];progress=(now-started)/1.2
+                    started,old_values,direction=transitions[k];progress=(now-started)/travel
                     if progress>=1 or len(old_values)!=len(values):transitions.pop(k,None)
-                    else:values=visor_frame(old_values,values,progress,power,direction)
+                    else:values=visor_frame(old_values,values,progress,power,direction,visor_positions.get(k))
                 if k=='keyboard' and cal_zone is not None:
                     values=[(255,255,255) if i in cal_groups[cal_zone] else (0,0,0) for i in range(len(values))]
                 elif k=='keyboard' and challenge_enabled:values=challenge.frame(values,now,power)
