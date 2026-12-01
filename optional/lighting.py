@@ -429,8 +429,9 @@ def main():
     remote=CONFIG/'mobile-command.json'
     mobile_status=CONFIG/'mobile-status.json'
     offsets={k:cfg.get(k,{}).get('brightness',100) for k in rows}
+    mobile_overrides=set()  # Session-scoped manual ownership per device.
     def snapshot():
-        p={k:{'enabled':a.isChecked(),'color':b.text(),'brightness':offsets[k]} for k,(a,b) in rows.items()};p.update(mode=mode.currentText(),brightness=brightness.value(),dim_on_lock=dim.isChecked(),locked_brightness=dimlevel.value(),visor=visor.isChecked());state['profile']=p
+        p={k:{'enabled':a.isChecked(),'color':b.text(),'brightness':offsets[k],'mobile_override':headless and k in mobile_overrides} for k,(a,b) in rows.items()};p.update(mode=mode.currentText(),brightness=brightness.value(),dim_on_lock=dim.isChecked(),locked_brightness=dimlevel.value(),visor=visor.isChecked());state['profile']=p
         return p
     def begin():
         if not released(): QMessageBox.warning(win,'Release Game Sync','Set Dashboard lighting mode to Off and save first.');return
@@ -450,9 +451,11 @@ def main():
                 keys=['ram1','ram2'] if cmd.get('device')=='ram' else [cmd.get('device')]
                 if state['active'] and released():
                     for k in keys:
-                        if k in rows:
+                        if k in rows and rows[k][0].isChecked():
                             paint(rows[k][1],QColor(cmd['color']))
                             offsets[k]=max(0,min(100,int(cmd['brightness'])))
+                            if headless:mobile_overrides.add(k)
+                            state['published']=0.  # Reflect the accepted command on the next status update.
             except (OSError,KeyError,TypeError,ValueError):pass
             finally:claimed.unlink(missing_ok=True)
         p=snapshot();status.setText(state['status']+'\nBackend: '+state.get('backend_mode','Idle')+'\n'+' | '.join(k+': '+v for k,v in state.get('backends',{}).items()))
@@ -632,7 +635,7 @@ def main():
                 if not cal_groups:
                     save(CONFIG/'visor-calibration-status.json',dict(token=calibration['token'],zone=cal_zone,error='Unsupported SDK LED mapping; no calibration writes sent'))
                     cal_zone=None
-            challenge_enabled=bool(cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and 'keyboard' in devices)
+            challenge_enabled=bool(cal_zone is None and effect_name not in ('Centre ripple','Custom path','Canvas ripple') and chroma is not None and meta.get('challenge') and meta.get('visor') and not state['locked'] and p.get('mode') not in ('Blackout','Rainbow') and p.get('keyboard',{}).get('enabled') and not p.get('keyboard',{}).get('mobile_override') and 'keyboard' in devices)
             if not challenge_enabled:challenge.cancel()
             elif 0<=time.time()-meta['command_at']<1.5 and meta['command_at']>challenge.seen:
                 # Ignore duplicate transport observations of the same skip.
@@ -645,8 +648,8 @@ def main():
                 if not p.get(k,{}).get('enabled'):
                     if k in outputs:outputs[k].discard(k);last.pop(k,None)
                     continue
-                h=p[k]['color'];manual=tuple(int(h[i:i+2],16) for i in (1,3,5));target_color=chroma[0] if chroma is not None else manual
-                use_visor=(meta.get('visor',True) if chroma is not None else p.get('visor',True)) and p['mode'] not in ('Blackout','Rainbow') and effect_name not in ('Centre ripple','Custom path','Canvas ripple')
+                h=p[k]['color'];manual=tuple(int(h[i:i+2],16) for i in (1,3,5));phone_override=bool(p[k].get('mobile_override'));target_color=chroma[0] if chroma is not None and not phone_override else manual
+                use_visor=not phone_override and (meta.get('visor',True) if chroma is not None else p.get('visor',True)) and p['mode'] not in ('Blackout','Rainbow') and effect_name not in ('Centre ripple','Custom path','Canvas ripple')
                 old_target=targets.get(k);targets[k]=target_color
                 if use_visor and old_target is not None and old_target!=target_color and k in last:
                     # Artwork can briefly disappear or change multiple times during a skip.
@@ -654,10 +657,14 @@ def main():
                     direction=meta['direction'] if chroma is not None and 0<=time.time()-meta['command_at']<30 else 1
                     transitions[k]=(now,last[k],direction)
                 elif not use_visor:transitions.pop(k,None)
-                previous=blended.get(k,manual);base=target_color if use_visor else tuple(a+(b-a)*.35 for a,b in zip(previous,target_color));blended[k]=base
+                previous=blended.get(k,manual);base=target_color if use_visor or phone_override else tuple(a+(b-a)*.35 for a,b in zip(previous,target_color));blended[k]=base
                 effect='Static' if chroma is not None and p['mode']=='Rainbow' else p['mode']
                 power=p['brightness']*multiplier*p[k].get('brightness',100)/100
-                if chroma is not None:
+                if phone_override:
+                    count=1 if k=='mouse' else len(devices[k].leds) if k in devices else 0
+                    # Phone brightness is absolute; preserve lock dimming, but bypass media effects.
+                    rgb=frame(manual,'Static',p[k].get('brightness',100)*multiplier,now);values=[rgb]*count
+                elif chroma is not None:
                     count=1 if k=='mouse' else len(devices[k].leds) if k in devices else 0
                     if not count:continue
                     if p['mode']=='Blackout':values=[(0,0,0)]*count
@@ -714,7 +721,7 @@ def main():
             state['backend_mode']='Sakura RGB Engine' if native_mode else 'Legacy drivers'
             state['backends']={k:('Sakura RGB Engine' if native_mode else ('OpenRGB :6742' if mouse_device is not None else 'CKB-Next') if k=='mouse' else 'OpenRGB :6743') for k in last if (not groups or k in actual_stats) and p.get(k,{}).get('enabled') and (k in devices or (k=='mouse' and not native_mode))}
             state['challenge']=challenge.public_status() if challenge_enabled else {}
-            state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
+            state['status']=(f'Chroma Sync active | {fps:.0f} FPS worker | {latency:.0f} ms packet age | {effect_name} | ' if chroma is not None else '')+'Detected: '+(', '.join(devices) or ('no native devices' if native_mode else 'no SDK devices'))+(' | Visor Challenge: '+challenge.note if challenge_enabled else '')+((' | Mobile manual: '+', '.join(k for k in rows if p.get(k,{}).get('mobile_override'))) if any(p.get(k,{}).get('mobile_override') for k in rows) else '')+' | Mouse: '+('Native RGB' if native_mode and 'mouse' in last else 'not active' if native_mode else 'OpenRGB 6742' if mouse_device is not None and 'mouse' in last else 'CKB-Next' if 'mouse' in last else 'not active'+(' ('+mouse_error+')' if mouse_error else ''))+(' | '+'; '.join(errors) if errors else '')
             if native_mode:
                 state['status']+=' | Verification: '+verification+(' (minimal: '+', '.join(sorted(minimal_devices))+')' if minimal_devices else '')+' | Native write ms: '+(', '.join(k+' '+format(v,'.1f') for k,v in write_ms.items()) or 'waiting')+' | Maintenance '+format(maintenance_ms,'.1f')+' ms'+(' | Device FPS: '+', '.join(k+' '+format(v[2],'.0f') for k,v in actual_stats.items()) if groups else '')
         challenge.cancel();disconnect();disconnect_mouse()
