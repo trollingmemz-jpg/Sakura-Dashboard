@@ -6,6 +6,7 @@ and keeps running elsewhere.
 """
 
 import time
+import importlib.util
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -15,13 +16,24 @@ from .safety import SafetyLimiter
 
 try:
     from native_engine import Engine, Device
-except ImportError:  # pragma: no cover - allows testing without hardware
-    Engine = None  # type: ignore
-    Device = None  # type: ignore
+except ImportError:  # pragma: no cover - normal dashboard install keeps the engine outside this repo
+    _engine_path = Path.home() / ".local/share/sakura-lighting/native_engine.py"
+    if _engine_path.is_file():
+        _spec = importlib.util.spec_from_file_location("sakura_native_engine", _engine_path)
+        _module = importlib.util.module_from_spec(_spec)
+        assert _spec.loader is not None
+        _spec.loader.exec_module(_module)
+        Engine = _module.Engine
+        Device = getattr(_module, "Device", object)
+    else:
+        Engine = None  # type: ignore
+        Device = None  # type: ignore
 
 
 class HardwareRunner:
     def __init__(self, engine: Optional[Engine] = None, status_path: str | Path | None = None):
+        if engine is None and Engine is not None:
+            engine = Engine()
         self.engine = engine
         self.state_machine = EffectStateMachine(status_path)
         self.canvas = Canvas()
