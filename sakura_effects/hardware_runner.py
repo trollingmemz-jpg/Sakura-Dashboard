@@ -97,7 +97,7 @@ class HardwareRunner:
         progress = max(0.0, min(1.0, elapsed / self.state_machine.transition_ms))
         # Audio -> petals: stay black until the visualiser has handed off.
         # Petals -> audio: fade the petals smoothly to black.
-        return 0.0 if self.state_machine.last_audio else 1.0 - progress
+        return progress if self.state_machine.last_audio else 1.0 - progress
 
     def _write_multi(self, frames: Dict[str, List[Tuple[int, int, int]]], now: float) -> None:
         for device, zone_frames in frames.items():
