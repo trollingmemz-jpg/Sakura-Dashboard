@@ -166,22 +166,24 @@ class Dashboard(QWidget):
  def run_sakura_effect(self):
   if self.sakura_effects is None or not self.display_options.get('hardware_visualiser',False) or not self.sync_status:return
   try:
-   playing = self.playing()
+   playing=self.playing()
+   self.sakura_effects.set_color(tuple(self.theme_target().getRgb()[:3]))
+   previous=self.sakura_effects.state_machine.last_audio
    self.sakura_effects.state_machine.set_audio_playing(playing)
-   # Release the standalone visualiser before idle petals write to the LEDs.
-   if not playing and self.chroma_process and self.chroma_process.poll() is None:
-    try:
-     self.chroma_process.terminate()
-     self.chroma_process.wait(timeout=.25)
-    except (OSError, subprocess.TimeoutExpired):
-     try:self.chroma_process.kill()
-     except OSError:pass
-    self.chroma_process=None
-   self.sakura_effects.step()
+   mode=self.sakura_effects.step()
+   if previous and not playing and mode.name=='IDLE':
+    self.chroma_was_enabled=None
+   elif not previous and playing and mode.name=='AUDIO':
+    self.chroma_was_enabled=None
+    self.publish_chroma()
   except Exception as e:self.chroma_error='Sakura effects: '+str(e)
+
  def publish_chroma(self):
   enabled=bool(self.display_options.get('hardware_visualiser',False) and self.playing() and self.sync_status)
   color=self.theme_target().name()
+  handoff_to_petals=bool(self.sakura_effects and self.sakura_effects.state_machine.last_audio and not self.playing() and self.chroma_process and self.chroma_process.poll() is None)
+  handoff_to_audio=bool(self.sakura_effects and not self.sakura_effects.state_machine.last_audio and self.playing() and self.sakura_effects.transition_active())
+  if handoff_to_audio:enabled=False
   try:
    hint=json.loads((self.sync_root/'visor-command.json').read_text())
    stamp=float(hint.get('time',0))
@@ -197,7 +199,14 @@ class Dashboard(QWidget):
    payload=dict(enabled=enabled,color=color,heartbeat=time.time(),bars=self.bars,bass_energy=self.spectrum.bass_energy,effect=self.display_options.get('chroma_effect') if self.display_options.get('chroma_effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=self.art_palette if self.display_options.get('album_theme') and not self.game_profile else [],adaptive=self.display_options.get('chroma_adaptive',True),rate=self.display_options.get('chroma_rate',30),ripple_duration=self.display_options.get('ripple_duration',.75),visor=self.display_options.get('chroma_visor',True),visor_direction=self.visor_direction,visor_command_at=self.visor_command_at,visor_challenge=self.display_options.get('visor_challenge',False))
    if self.chroma_was_enabled!=enabled or (enabled and time.monotonic()-self.chroma_heartbeat>=.5):
     self.write_setting('dashboard-chroma.json',payload);self.chroma_heartbeat=time.monotonic()
-   if enabled:
+   if handoff_to_petals:
+    start=self.sakura_effects.state_machine.transition_start
+    duration=max(0.001,self.sakura_effects.state_machine.transition_ms/1000.0)
+    progress=max(0.,min(1.,(time.monotonic()-start)/duration)) if start is not None else 1.
+    base=QColor(color)
+    fade=QColor(round(base.red()*(1-progress)),round(base.green()*(1-progress)),round(base.blue()*(1-progress)))
+    payload=dict(payload,color=fade.name(),bars=[0.0]*80,palette=[])
+   if enabled or handoff_to_petals:
     try:self.chroma_socket.sendto(json.dumps(payload,separators=(',',':')).encode(),str(Path.home()/'.config/sakura-lighting/chroma.sock'))
     except OSError:pass
    self.chroma_was_enabled=enabled
