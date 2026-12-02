@@ -1,3 +1,4 @@
 
 *.bak
 *.pre-pipewire
+__pycache__/

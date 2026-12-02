@@ -130,7 +130,16 @@ class Dashboard(QWidget):
   def request(payload):
    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
     client.settimeout(15);client.connect(str(Path.home()/'.local/run/lightctl/lightctl.sock'))
-    client.sendall(json.dumps(payload).encode());reply=json.loads(client.recv(65536).decode())
+    client.sendall(json.dumps(payload).encode())
+    buf=b''
+    while True:
+     chunk=client.recv(65536)
+     if not chunk:break
+     buf+=chunk
+     try:
+      reply=json.loads(buf.decode());break
+     except ValueError:continue
+    if len(buf)>16*1024*1024:raise ValueError('Lightctl response too large')
    if not reply.get('ok'):raise RuntimeError(str(reply.get('error','Lightctl rejected command')))
   active=False
   try:
