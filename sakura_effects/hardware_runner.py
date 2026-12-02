@@ -63,6 +63,9 @@ class HardwareRunner:
         # rebuild effect with real canvas
         self.effect = PetalEffect(self.canvas)
 
+    def set_color(self, color: Tuple[int, int, int]) -> None:
+        self.effect.set_color(color)
+
     def step(self, now: Optional[float] = None) -> Mode:
         """Run one frame. Returns the current mode."""
         if now is None:
@@ -92,8 +95,9 @@ class HardwareRunner:
             return 1.0
         elapsed = (time.monotonic() - self.state_machine.transition_start) * 1000.0
         progress = max(0.0, min(1.0, elapsed / self.state_machine.transition_ms))
-        # Music starting: petals fade out. Music stopping: petals fade in.
-        return 1.0 - progress if self.state_machine.last_audio else progress
+        # Audio -> petals: stay black until the visualiser has handed off.
+        # Petals -> audio: fade the petals smoothly to black.
+        return 0.0 if self.state_machine.last_audio else 1.0 - progress
 
     def _write_multi(self, frames: Dict[str, List[Tuple[int, int, int]]], now: float) -> None:
         for device, zone_frames in frames.items():
