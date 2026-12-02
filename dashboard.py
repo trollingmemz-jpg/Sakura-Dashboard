@@ -166,7 +166,17 @@ class Dashboard(QWidget):
  def run_sakura_effect(self):
   if self.sakura_effects is None or not self.display_options.get('hardware_visualiser',False) or not self.sync_status:return
   try:
-   self.sakura_effects.state_machine.set_audio_playing(self.playing())
+   playing = self.playing()
+   self.sakura_effects.state_machine.set_audio_playing(playing)
+   # Release the standalone visualiser before idle petals write to the LEDs.
+   if not playing and self.chroma_process and self.chroma_process.poll() is None:
+    try:
+     self.chroma_process.terminate()
+     self.chroma_process.wait(timeout=.25)
+    except (OSError, subprocess.TimeoutExpired):
+     try:self.chroma_process.kill()
+     except OSError:pass
+    self.chroma_process=None
    self.sakura_effects.step()
   except Exception as e:self.chroma_error='Sakura effects: '+str(e)
  def publish_chroma(self):
