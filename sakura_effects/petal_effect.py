@@ -45,6 +45,10 @@ class PetalEffect:
         self.rng = rng or random.Random()
         self.petals: List[Petal] = []
         self.last_spawn: Dict[str, float] = {}
+        self.color = PETAL_COLOR
+
+    def set_color(self, color: Tuple[int, int, int]) -> None:
+        self.color = tuple(max(0, min(255, int(c))) for c in color)
 
     def step(self, now: float) -> Dict[str, List[Tuple[int, int, int]]]:
         """Advance one frame. Returns {device: [(zone, r, g, b), ...]}."""
@@ -71,7 +75,7 @@ class PetalEffect:
         for p in self.petals:
             fade = 1.0 - (p.frame / FADE_FRAMES)
             brightness = MAX_BRIGHTNESS * fade
-            rgb = tuple(int(c * brightness) for c in PETAL_COLOR)
+            rgb = tuple(int(c * brightness) for c in self.color)
             frames[p.device].append((p.zone, *rgb))
 
         return frames
