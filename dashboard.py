@@ -29,6 +29,7 @@ from local_spectrum import LiveSpectrum, RATE
 from game_autohide import AutoHide
 from PySide6.QtWidgets import QSystemTrayIcon,QMenu
 from PySide6.QtGui import QIcon,QPixmap
+from sakura_effects.hardware_runner import HardwareRunner
 class LightingColourWheel(QWidget):
  changed=Signal(QColor)
  def __init__(self,color,parent=None):
@@ -159,8 +160,14 @@ class Dashboard(QWidget):
    if active:
     try:request(dict(action='sakura_stop'))
     except (OSError,ValueError,RuntimeError):pass
+ def run_sakura_effect(self):
+  if self.sakura_effects is None or not self.display_options.get('hardware_visualiser',False) or not self.sync_status:return
+  try:
+   self.sakura_effects.state_machine.set_audio_playing(self.playing())
+   self.sakura_effects.step()
+  except Exception as e:self.chroma_error='Sakura effects: '+str(e)
  def publish_chroma(self):
-  enabled=bool(self.display_options.get('hardware_visualiser',False))
+  enabled=bool(self.display_options.get('hardware_visualiser',False) and self.playing() and self.sync_status)
   color=self.theme_target().name()
   try:
    hint=json.loads((self.sync_root/'visor-command.json').read_text())
@@ -182,7 +189,10 @@ class Dashboard(QWidget):
     except OSError:pass
    self.chroma_was_enabled=enabled
    if not enabled:
-    if self.chroma_process and self.chroma_process.poll() is not None:self.chroma_process=None
+    if self.chroma_process and self.chroma_process.poll() is None:
+     try:self.chroma_process.terminate();self.chroma_process.wait(timeout=1)
+     except (OSError,subprocess.TimeoutExpired):pass
+    self.chroma_process=None
     return
    if self.chroma_process and self.chroma_process.poll() is None:return
    if time.monotonic()<self.chroma_retry:return
