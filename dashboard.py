@@ -75,6 +75,9 @@ class Dashboard(QWidget):
   self.connect=Connect(self.sync_root)
   self.player={};self.devices=[];self.art_url='';self.art=QImage();self.art_accent=QColor('#f478d7');self.art_palette=[];self.accent=QColor('#f478d7');self.circle_points=[];self.local_playing=None;self.panel_active=False
   self.spectrum = LiveSpectrum()
+  self.sakura_effects=None;self.sakura_effect_timer=QTimer(self);self.sakura_effect_timer.timeout.connect(self.run_sakura_effect);self.sakura_effect_timer.setTimerType(Qt.TimerType.PreciseTimer);self.sakura_effect_timer.start(100)
+  try:self.sakura_effects=HardwareRunner(status_path=Path.home()/'.config/sakura-game-sync/dashboard-status.json')
+  except Exception as e:self.chroma_error='Sakura effects unavailable: '+str(e)
   self.spotify_target=None; self.capture_target=None; self.next_capture=0.; self.audio_status='Waiting for Spotify audio'
   self.capture = QProcess(self)
   self.capture.readyReadStandardOutput.connect(self.audio)
