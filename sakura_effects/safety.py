@@ -5,6 +5,7 @@ on real hardware at 4 AM.
 """
 
 import time
+from typing import Dict, Tuple
 
 
 class SafetyLimiter:
@@ -40,5 +41,3 @@ class SafetyLimiter:
         self.write_errors[device] = 0
         self.paused[device] = False
 
-
-from typing import Dict, Tuple
