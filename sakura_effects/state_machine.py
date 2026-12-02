@@ -29,6 +29,7 @@ class EffectStateMachine:
         self.mode = Mode.IDLE
         self.transition_start: float | None = None
         self.last_audio = False
+        self.audio_override: bool | None = None
         self.last_poll = 0.0
 
     def poll(self, now: Optional[float] = None) -> Mode:
@@ -58,7 +59,13 @@ class EffectStateMachine:
         self.last_poll = now
         return self.mode
 
+    def set_audio_playing(self, playing: bool) -> None:
+        """Use the dashboard's live playback state when embedded in Sakura."""
+        self.audio_override = bool(playing)
+
     def _read_audio(self) -> bool:
+        if self.audio_override is not None:
+            return self.audio_override
         try:
             data = json.loads(self.status_path.read_text())
         except (OSError, ValueError):
