@@ -106,6 +106,10 @@ class Dashboard(QWidget):
   threading.Thread(target=self.poll, daemon=True).start()
   threading.Thread(target=self.poll_artwork,daemon=True).start()
   self.mobile=MobileCompanion(self)
+  self.mobile_root=Path.home()/'.config/sakura-mobile'
+  self.mobile_root.mkdir(parents=True,exist_ok=True)
+  self._mobile_art_url=None
+  self.mobile_timer=QTimer(self);self.mobile_timer.timeout.connect(self.publish_mobile);self.mobile_timer.start(500)
   self.visor_score_label=QLabel(self);self.visor_score_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents);self.visor_score_label.setAlignment(Qt.AlignmentFlag.AlignCenter);self.visor_score_label.setStyleSheet('QLabel { background: #241b31; color: #f5d9ef; border: 1px solid #815c87; border-radius: 10px; padding: 7px 14px; font-weight: 600; font-size: 14px; }');self.visor_score_label.hide()
   self.visor_failure_seen='';self.visor_penalty_busy=False
   self.visor_score_timer=QTimer(self);self.visor_score_timer.timeout.connect(self.refresh_visor_score);self.visor_score_timer.start(150)
@@ -129,6 +133,35 @@ class Dashboard(QWidget):
   caption=f'VISOR  /  FINAL SCORE {score}  ·  Skip to retry' if phase=='finished' else f'VISOR  /  LEVEL {level}  ·  SCORE {score}  ·  {ms} ms'
   if label.text()!=caption:label.setText(caption);label.adjustSize()
   label.move(max(8,(self.width()-label.width())//2),max(8,round(self.height()*.025)));label.raise_();label.show()
+
+ def publish_mobile(self):
+  import re
+  try:
+   title,artist=self.now_playing()
+   gpu=None;gpu_detail=''
+   match=re.match(r'\s*(\d+(?:\.\d+)?)\s*/\s*(.*)',str(self.stats[3]))
+   if match:gpu=float(match.group(1));gpu_detail=match.group(2)
+   sync=self.sync_status
+   state={'time':time.time(),'playing':self.playing(),'bars':self.bars[:80],
+    'stats':{'cpu':self.stats[0],'memory':self.stats[1],'gpu':gpu,'gpu_detail':gpu_detail,'cpu_temp':self.stats[2]},
+    'media':{'title':title,'artist':artist},
+    'sync':{'detected_game':sync.get('detected_game','Desktop'),'combat':bool(sync.get('combat')),'scanning':bool(sync.get('scanning')),'channel':self.discord.state.get('channel','')}}
+   tmp=self.mobile_root/'dashboard.tmp';tmp.write_text(json.dumps(state));tmp.replace(self.mobile_root/'dashboard.json')
+   art_path=self.mobile_root/'art.jpg'
+   if not self.art.isNull():
+    if self._mobile_art_url!=self.art_url or not art_path.exists():
+     self.art.scaled(360,360,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation).save(str(art_path),'JPG',85)
+     self._mobile_art_url=self.art_url
+   elif art_path.exists() and title=='Nothing playing':
+    art_path.unlink(missing_ok=True)
+  except (OSError,ValueError):pass
+  try:
+   request=self.mobile_root/'dashboard-command.json'
+   command=json.loads(request.read_text())
+   request.unlink(missing_ok=True)
+   if time.time()-command.get('time',0)>5:return
+   {'music':self.open_player,'media':self.open_media,'discord':self.open_discord,'settings':self.bloom_menu}.get(command.get('action'),lambda:None)()
+  except (OSError,ValueError,KeyError,TypeError):pass
 
  def room_worker(self):
   def request(payload):
