@@ -16,8 +16,10 @@ from .safety import SafetyLimiter
 
 try:
     from native_engine import Engine, Device
-except ImportError:  # pragma: no cover - normal dashboard install keeps the engine outside this repo
-    _engine_path = Path.home() / ".local/share/sakura-lighting/native_engine.py"
+except ImportError:  # Prefer the bundled Sakura RGB Engine; fall back to the installed copy.
+    _engine_path = Path(__file__).resolve().parents[1] / "Sakura-RGB-Engine" / "engine.py"
+    if not _engine_path.is_file():
+        _engine_path = Path.home() / ".local/share/sakura-lighting/native_engine.py"
     if _engine_path.is_file():
         _spec = importlib.util.spec_from_file_location("sakura_native_engine", _engine_path)
         _module = importlib.util.module_from_spec(_spec)
