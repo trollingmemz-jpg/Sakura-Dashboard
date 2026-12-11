@@ -126,7 +126,7 @@ class Bloom(InlinePanel):
    color=QColor('#f1ddec')
    if self.cursor is not None and math.hypot(self.cursor.x()-x,self.cursor.y()-y)<38:
     color=QColor(self.accent).lighter(135)
-   color.setAlphaF(max(0.,min(1.,(elapsed-(i+1)*step)/(.16/self.speed)))
+   color.setAlphaF(max(0.,min(1.,(elapsed-(i+1)*step)/(.16/self.speed))))
    p.setPen(color)
    p.drawText(QRectF(x-49,y-22,98,44),Qt.AlignmentFlag.AlignCenter|Qt.TextFlag.TextWordWrap,label)
   p.setBrush(QColor('#160e20'));p.setPen(QPen(self.accent,1));p.drawEllipse(QPointF(0,0),30,30)
