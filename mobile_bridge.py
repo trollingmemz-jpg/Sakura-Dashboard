@@ -137,6 +137,8 @@ def command(data):
         run('wpctl','set-volume','@DEFAULT_AUDIO_SINK@',str(percent(data.get('percent')))+'%')
     elif action=='lock':
         run('loginctl','lock-session')
+    elif action=='unlock':
+        run('loginctl','unlock-session')
     elif action=='sleep':
         subprocess.Popen(['systemctl','suspend'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     elif action in ('music','media','discord','settings'):
