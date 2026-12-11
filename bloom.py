@@ -4,7 +4,8 @@ from PySide6.QtGui import QPainter,QPainterPath,QColor,QPen,QLinearGradient,QRad
 from inline_panel import InlinePanel
 
 class Bloom(InlinePanel):
- def __init__(self,parent,accent,labels=None,main_menu=False):
+ def __init__(self,parent,accent,labels=None,main_menu=False,center=None):
+  self.anchor_center=center
   super().__init__(parent)
   self.setWindowTitle('Sakura Bloom')
   self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,False)
@@ -19,7 +20,13 @@ class Bloom(InlinePanel):
   stroke=QPainterPathStroker();stroke.setWidth(12);self.hit_path=self.path.united(stroke.createStroke(self.path))
  def fit(self):
   side=max(1,min(int(self.host.height()*.61),int(self.host.width()*.85)))
-  self.setGeometry((self.host.width()-side)//2,(self.host.height()-side)//2,side,side)
+  if getattr(self,'anchor_center',None) is not None:
+   cx,cy=self.anchor_center
+   x=max(0,min(self.host.width()-side,int(round(cx-side/2))))
+   y=max(0,min(self.host.height()-side,int(round(cy-side/2))))
+   self.setGeometry(x,y,side,side)
+  else:
+   self.setGeometry((self.host.width()-side)//2,(self.host.height()-side)//2,side,side)
  def coords(self,e):
   scale=min(self.width(),self.height())/360
   return QPointF((e.position().x()-self.width()/2)/scale,(e.position().y()-self.height()/2)/scale)
@@ -48,8 +55,6 @@ class Bloom(InlinePanel):
   tr=QTransform();tr.translate(x,y);tr.rotate(rot);tr.scale(scale,scale)
   return tr.map(self.path)
  def visible_paths(self,elapsed):
-  # Every petal owns its counterclockwise overlap and yields to the next.
-  # Use a single geometry rule for all six seams, including the wraparound.
   paths=[self.transformed_path(i,elapsed) for i in range(len(self.labels))]
   n=len(paths)
   if n<4:return paths
@@ -59,7 +64,6 @@ class Bloom(InlinePanel):
   visible=self.visible_paths(elapsed)
   for j in range(len(visible)-1,-1,-1):
    if visible[j].contains(p):return j
-  # Forgiving margin is used only outside the actual visible petals.
   stroke=QPainterPathStroker();stroke.setWidth(12)
   for j in range(len(visible)-1,-1,-1):
    if not visible[j].isEmpty() and stroke.createStroke(visible[j]).contains(p):return j
@@ -88,8 +92,6 @@ class Bloom(InlinePanel):
    if t<=0:continue
    p.save()
    if n>=4 and not paths[(i+1)%n].isEmpty():
-    # Mask the underlying petal BEFORE painting its fill, border or hover.
-    # Preserve the covering petal's outline as well. No second paint pass.
     cover=paths[(i+1)%n]
     border=QPainterPathStroker();border.setWidth(.8)
     mask=QPainterPath();mask.addRect(QRectF(-360,-360,720,720))
@@ -109,7 +111,6 @@ class Bloom(InlinePanel):
       p.fillPath(self.path,light)
       spot=QRadialGradient(lx,ly,43);c=QColor(self.accent);c.setAlphaF(.32);spot.setColorAt(0,c);c.setAlphaF(.10);spot.setColorAt(.55,c);c.setAlpha(0);spot.setColorAt(1,c);p.fillPath(self.path,spot)
      elif (i-primary)%len(self.labels) in (1,len(self.labels)-1):
-      # Only a tiny, local halo can cross the shared edge, never a whole-petal beam.
       spot=QRadialGradient(lx,ly,15);c=QColor(self.accent);c.setAlphaF(.065);spot.setColorAt(0,c);c.setAlpha(0);spot.setColorAt(1,c);p.fillPath(self.path,spot)
      p.restore()
    p.restore()
@@ -118,36 +119,15 @@ class Bloom(InlinePanel):
    if elapsed<(i+1)*step:continue
    if self.closing is not None and time.monotonic()-self.closing>(len(self.labels)-1-i)*.045:continue
    a=-math.pi/2+i*2*math.pi/len(self.labels);x=92*math.cos(a);y=92*math.sin(a)
-   font=QFont('Sans Serif')
-   font.setPixelSize(11 if len(label)>12 else 13)
-   font.setWeight(QFont.Weight.Medium)
-   font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing,.65)
-   p.setFont(font)
+   font=QFont('Sans Serif');font.setPixelSize(11 if len(label)>12 else 13);font.setWeight(QFont.Weight.Medium);font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing,.65);p.setFont(font)
    color=QColor('#f1ddec')
-   if self.cursor is not None and math.hypot(self.cursor.x()-x,self.cursor.y()-y)<38:
-    color=QColor(self.accent).lighter(135)
-   color.setAlphaF(max(0.,min(1.,(elapsed-(i+1)*step)/.08)))
-   p.setPen(color)
-   p.drawText(QRectF(x-49,y-22,98,44),Qt.AlignmentFlag.AlignCenter|Qt.TextFlag.TextWordWrap,label)
+   if self.cursor is not None and math.hypot(self.cursor.x()-x,self.cursor.y()-y)<38:color=QColor(self.accent).lighter(135)
+   color.setAlphaF(max(0.,min(1.,(elapsed-(i+1)*step)/.08)));p.setPen(color);p.drawText(QRectF(x-49,y-22,98,44),Qt.AlignmentFlag.AlignCenter|Qt.TextFlag.TextWordWrap,label)
   p.setBrush(QColor('#160e20'));p.setPen(QPen(self.accent,1));p.drawEllipse(QPointF(0,0),30,30)
   center_font=QFont('Sans Serif');center_font.setPixelSize(26);center_font.setWeight(QFont.Weight.Normal);p.setFont(center_font);p.setPen(self.accent);p.drawText(QRectF(-30,-30,60,60),Qt.AlignmentFlag.AlignCenter,'‹' if self.submenu else '桜')
 
 def paint_settings_petal(p,x,y,r,accent):
- """Compact outlined blossom, with no surrounding box or circle."""
- p.save()
- p.translate(x,y)
- p.scale(r/18,r/18)
- p.setPen(QPen(QColor(accent),1.15))
- p.setBrush(Qt.BrushStyle.NoBrush)
- petal=QPainterPath()
- petal.moveTo(0,-2)
- petal.cubicTo(-8,-5,-10,-13,-4,-16)
- petal.quadTo(-1,-18,0,-14)
- petal.quadTo(1,-18,4,-16)
- petal.cubicTo(10,-13,8,-5,0,-2)
- petal.closeSubpath()
- for i in range(5):
-  p.drawPath(petal)
-  p.rotate(72)
- p.restore()
- return QRectF(x-r-5,y-r-5,2*r+10,2*r+10)
+ p.save();p.translate(x,y);p.scale(r/18,r/18);p.setPen(QPen(QColor(accent),1.15));p.setBrush(Qt.BrushStyle.NoBrush)
+ petal=QPainterPath();petal.moveTo(0,-2);petal.cubicTo(-8,-5,-10,-13,-4,-16);petal.quadTo(-1,-18,0,-14);petal.quadTo(1,-18,4,-16);petal.cubicTo(10,-13,8,-5,0,-2);petal.closeSubpath()
+ for i in range(5):p.drawPath(petal);p.rotate(72)
+ p.restore();return QRectF(x-r-5,y-r-5,2*r+10,2*r+10)
