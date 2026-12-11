@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Sakura Media Connector",
-  "version": "0.1.5",
+  "version": "0.1.8",
   "description": "Opt-in local anime and manga history for Sakura",
   "permissions": [
     "storage",
@@ -16,11 +16,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://miruro.cx/*",
-        "https://*.miruro.cx/*",
-        "https://miruro.tv/*",
-        "https://*.miruro.tv/*",
-        "https://mangadex.org/*"
+        "<all_urls>"
       ],
       "js": [
         "content.js"
