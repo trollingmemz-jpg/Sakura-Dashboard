@@ -173,7 +173,7 @@ def chroma_data(now=None,data=None):
         palette=[]
         for c in data.get('palette',[])[:4]:
             if isinstance(c,str) and len(c)==7 and c.startswith('#'):palette.append(tuple(int(c[i:i+2],16) for i in (1,3,5)))
-        return rgb,bars,dict(bass_energy=lighting_bass_level(bars,data.get('bass_energy')),effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
+        return rgb,bars,dict(bass_energy=lighting_bass_level(bars,data.get('bass_energy')),effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),sensitivity=max(.25,min(2.,float(data.get('sensitivity',1.0)))),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),sensitivity=max(.25,min(2.,float(data.get('sensitivity',1.0)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
 def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None,duration=.75):
     def level(lo,hi):
@@ -730,7 +730,7 @@ def main():
             if chroma is None:chroma=chroma_data()
             effect_name='Spectrum';palette=[];bars=[];latency=0.;duration=.75;drop_hit=0.
             if chroma:
-                bars=chroma[1];meta=chroma[2];rate=meta['rate'];duration=meta['ripple_duration'];effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
+                bars=chroma[1];meta=chroma[2];rate=meta['rate'];duration=meta['ripple_duration'];sensitivity=meta.get('sensitivity',1.0);effect_name=meta['effect'];palette=meta['palette'];latency=max(0.,(time.time()-meta['heartbeat'])*1000)
                 drop_hit=drop_accent.update(bars,meta.get('bass_energy',0.),now)
                 dt=1/max(1,rate) if music_gain_at is None else now-music_gain_at;music_gain_at=now
                 music_gain=music_brightness_gain(bars,meta.get('bass_energy',0.),music_gain,dt)
@@ -740,8 +740,8 @@ def main():
                 if effect_name in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple'):
                     # Dedicated bass measurement detects quiet fundamentals even under louder harmonics.
                     low=meta.get('bass_energy',0.)
-                    bass_present=low>=.20
-                    raw=min(1.,max(0.,(low-.16)/.64)) if bass_present else 0.
+                    bass_present=low>=.20/max(.25,sensitivity)
+                    raw=min(1.,max(0.,(low-.16/max(.25,sensitivity))/(.64/max(.25,sensitivity)))) if bass_present else 0.
                     ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.045)))
                     ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
                     strength=ripple_level
@@ -749,7 +749,7 @@ def main():
                     trigger=bass_present and ((onset and now-beat_at>=.18) or (strength>=.075 and now-beat_at>=.36))
                     if trigger:strength=max(.18,strength)
                 else:
-                    trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
+                    trigger=bass>max(.16/max(.25,sensitivity),bass_avg+.075/max(.25,sensitivity)) and now-beat_at>.10
                     strength=max(0.,min(1.,bass/max(.45,gain_peak)))
                 if effect_name=='Volume-paced ripple':
                     # Integrate wave phase so changing audio level changes velocity, not position.
