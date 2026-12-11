@@ -533,6 +533,7 @@ class Dashboard(QWidget):
   audio_timer=QTimer(dlg);audio_timer.timeout.connect(lambda:audio_state.setText(self.win_audio.status));audio_timer.start(500)
   adaptive_theme=QCheckBox();adaptive_theme.setChecked(bool(view.get('album_theme',False)));dform.addRow('Colours from album artwork',adaptive_theme)
   fps=QComboBox();fps.addItems(['30 FPS','60 FPS']);fps.setCurrentIndex(0 if view.get('fps',60)==30 else 1);dform.addRow('Refresh rate',fps)
+  bloom_speed=QSlider(Qt.Orientation.Horizontal);bloom_speed.setRange(50,150);bloom_speed.setValue(max(50,min(150,int(view.get('bloom_speed',100)))));bloom_label=QLabel();bloom_speed.valueChanged.connect(lambda v:bloom_label.setText(f'Bloom animation speed: {v}% (right = faster)'));bloom_label.setText(f'Bloom animation speed: {bloom_speed.value()}% (right = faster)');dform.addRow(bloom_label,bloom_speed)
   for tab_index in range(tabs.count()):tabs.setTabVisible(tab_index,tab_index==index)
   tabs.setCurrentIndex(index)
   mode=QComboBox();mode.addItems(['Automatic game effects','Manual static colour','Off (release control)','Chroma — audio reactive'])
@@ -619,7 +620,7 @@ class Dashboard(QWidget):
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
    game={k:v.isChecked() for k,v in controls.items()};game.update(combat=combat.text().strip(),device=device.currentText().strip(),threshold=threshold.value())
    self.write_setting('dashboard-game.request',game)
-   self.write_setting('dashboard-display.json',dict(self.display_options,close_action=('ask','tray','quit')[close_action.currentIndex()],sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),audio_output=audio_output.currentData() or '',fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked()));self.load_display()
+   self.write_setting('dashboard-display.json',dict(self.display_options,close_action=('ask','tray','quit')[close_action.currentIndex()],sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),audio_output=audio_output.currentData() or '',fps=30 if fps.currentIndex()==0 else 60,bloom_speed=bloom_speed.value(),album_theme=adaptive_theme.isChecked()));self.load_display()
   except OSError as e:QMessageBox.warning(self,'RGB settings',str(e))
   if not self.sync_status:self.sync_started=False;self.ensure_sync()
  def write_setting(self,name,data):
