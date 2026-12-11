@@ -359,7 +359,7 @@ class Dashboard(QWidget):
    else:
     groups=[
      [('Playback devices',self.open_player),('Spotify account',self.open_account),('Hide lyrics' if getattr(self,'lyrics_window',None) else 'Live lyrics',self.open_lyrics),('Media library',self.open_media)],
-     [('Device lighting',lambda:self.open_settings(1)),('Lighting effects',lambda:self.open_settings(3)),('Lighting Studio',self.open_lighting_studio),('RGB testing',lambda:self.open_settings(4))],
+     [('Device lighting',lambda:self.open_settings(1)),('Lighting effects',lambda:self.open_settings(3)),('Effect Maker',self.open_effect_maker),('Lighting Studio',self.open_lighting_studio),('RGB testing',lambda:self.open_settings(4))],
      [('Game settings',lambda:self.open_settings(0)),('Game profiles',self.open_profiles),('Game mappings',self.open_sync_settings),('Restart Game Sync',self.restart_game_sync)],
      [('Display settings',lambda:self.open_settings(2)),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
      [('Discord',self.open_discord),('Pair phone',self.mobile.show_pairing),('Mavic Air',self.open_drone)],
@@ -562,6 +562,9 @@ class Dashboard(QWidget):
      self.art_palette=[QColor.fromHsvF((k+.5)/18,.95,.95).name() for k in sorted(buckets,key=buckets.get,reverse=True)[:4]]
    if not url:self.art=QImage();self.art_url='';self.art_accent=QColor('#f478d7');self.art_palette=[]
   except (OSError,ValueError,TypeError,KeyError):pass
+  def open_effect_maker(self):
+   from effect_maker import open_effect_maker
+   open_effect_maker(self)
  def open_lighting_studio(self):
   from lighting_studio import open_studio
   open_studio(self)
