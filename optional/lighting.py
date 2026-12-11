@@ -167,18 +167,35 @@ def chroma_data(now=None,data=None):
             if isinstance(c,str) and len(c)==7 and c.startswith('#'):palette.append(tuple(int(c[i:i+2],16) for i in (1,3,5)))
         return rgb,bars,dict(bass_energy=lighting_bass_level(bars,data.get('bass_energy')),effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
+def ripple_envelope(waves, now, duration):
+    """Shared transient envelope: clean attack, smooth decay, then true rest."""
+    peak=0.0
+    for started,strength in waves or ():
+        age=now-started
+        if not 0<=age<ripple_lifetime(duration):
+            continue
+        _,crest=ripple_sample(.5,age,duration,strength,max(.055,1.1/max(1,12)))
+        peak=max(peak,crest)
+    return max(0.0,min(1.0,peak))
+
 def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None,duration=.75):
     def level(lo,hi):
         values=bars[lo:hi]
         return sum(values)/len(values) if values else 0.
-    def rgb(v,color=base):return tuple(round(c*brightness/100*(.08+.92*max(0.,min(1.,v)))) for c in color)
+    pulse=ripple_envelope(ripples,now,duration)
+    # Every effect gets the same musical attack/decay envelope. The effect only
+    # decides how that energy is spatially expressed.
+    gain=0.72+0.28*pulse
+    def rgb(v,color=base):
+        return tuple(round(c*brightness/100*(.08+.92*max(0.,min(1.,v))*gain)) for c in color)
     if effect=='Ambient flow':
-        energy=level(0,65);return [rgb(.2+.55*energy+.25*(1+math.sin(now*2-i*math.tau/max(1,count)))/2) for i in range(count)]
+        energy=level(0,65)
+        motion=.5+.5*math.sin(now*2.2-i*math.tau/max(1,count)) if count else .5
+        return [rgb(.2+.55*energy+.25*motion) for i in range(count)]
     if effect=='Bass shockwave':
         return [rgb(max(level(0,12)*.35,max(0.,1-abs(i/max(1,count-1)-beat_age*2.5)*5)*max(0.,1-beat_age))) for i in range(count)]
     if effect=='Centre ripple':
         waves=((now-beat_age,1.),) if ripples is None else ripples
-        # One normalized two-sided wave, with a soft crest and trailing glow.
         positions={i:[abs(i/max(1,count-1)-.5)*2 if count>1 else 0.] for i in range(count)}
         return path_ripple_frame(base,count,brightness,positions,waves,now,duration)
     if effect=='Album palette' and palette:
@@ -188,6 +205,7 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
         energy=level(0,20) if key=='ram1' else level(20,65)
         return [rgb(max(0.,min(1.,energy*count-i))) for i in range(count)]
     return [rgb(level(i*80//count,max(i*80//count+1,(i+1)*80//count))) for i in range(count)]
+
 def canvas_led_point(key,index,count):
     # K55 CORE exposes ten horizontal lighting zones, not ten individual keys.
     if key=='keyboard':
