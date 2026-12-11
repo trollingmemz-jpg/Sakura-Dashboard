@@ -30,6 +30,8 @@ from game_autohide import AutoHide
 from PySide6.QtWidgets import QSystemTrayIcon,QMenu
 from PySide6.QtGui import QIcon,QPixmap
 from sakura_effects.hardware_runner import HardwareRunner
+from sakura_core_api import SakuraCoreAPI
+from drone_page import DronePage
 class LightingColourWheel(QWidget):
  changed=Signal(QColor)
  def __init__(self,color,parent=None):
@@ -106,13 +108,11 @@ class Dashboard(QWidget):
   threading.Thread(target=self.poll, daemon=True).start()
   threading.Thread(target=self.poll_artwork,daemon=True).start()
   self.mobile=MobileCompanion(self)
-  self.mobile_root=Path.home()/'.config/sakura-mobile'
-  self.mobile_root.mkdir(parents=True,exist_ok=True)
-  self._mobile_art_url=None
-  self.mobile_timer=QTimer(self);self.mobile_timer.timeout.connect(self.publish_mobile);self.mobile_timer.start(500)
   self.visor_score_label=QLabel(self);self.visor_score_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents);self.visor_score_label.setAlignment(Qt.AlignmentFlag.AlignCenter);self.visor_score_label.setStyleSheet('QLabel { background: #241b31; color: #f5d9ef; border: 1px solid #815c87; border-radius: 10px; padding: 7px 14px; font-weight: 600; font-size: 14px; }');self.visor_score_label.hide()
   self.visor_failure_seen='';self.visor_penalty_busy=False
   self.visor_score_timer=QTimer(self);self.visor_score_timer.timeout.connect(self.refresh_visor_score);self.visor_score_timer.start(150)
+  self._api_manual_color=None;self._api_manual_devices=None;self._api_manual_brightness=100
+  self.api=SakuraCoreAPI(self);self.api.start()
 
  def refresh_visor_score(self):
   label=self.visor_score_label
@@ -133,35 +133,6 @@ class Dashboard(QWidget):
   caption=f'VISOR  /  FINAL SCORE {score}  ·  Skip to retry' if phase=='finished' else f'VISOR  /  LEVEL {level}  ·  SCORE {score}  ·  {ms} ms'
   if label.text()!=caption:label.setText(caption);label.adjustSize()
   label.move(max(8,(self.width()-label.width())//2),max(8,round(self.height()*.025)));label.raise_();label.show()
-
- def publish_mobile(self):
-  import re
-  try:
-   title,artist=self.now_playing()
-   gpu=None;gpu_detail=''
-   match=re.match(r'\s*(\d+(?:\.\d+)?)\s*/\s*(.*)',str(self.stats[3]))
-   if match:gpu=float(match.group(1));gpu_detail=match.group(2)
-   sync=self.sync_status
-   state={'time':time.time(),'playing':self.playing(),'bars':self.bars[:80],
-    'stats':{'cpu':self.stats[0],'memory':self.stats[1],'gpu':gpu,'gpu_detail':gpu_detail,'cpu_temp':self.stats[2]},
-    'media':{'title':title,'artist':artist},
-    'sync':{'detected_game':sync.get('detected_game','Desktop'),'combat':bool(sync.get('combat')),'scanning':bool(sync.get('scanning')),'channel':self.discord.state.get('channel','')}}
-   tmp=self.mobile_root/'dashboard.tmp';tmp.write_text(json.dumps(state));tmp.replace(self.mobile_root/'dashboard.json')
-   art_path=self.mobile_root/'art.jpg'
-   if not self.art.isNull():
-    if self._mobile_art_url!=self.art_url or not art_path.exists():
-     self.art.scaled(360,360,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation).save(str(art_path),'JPG',85)
-     self._mobile_art_url=self.art_url
-   elif art_path.exists() and title=='Nothing playing':
-    art_path.unlink(missing_ok=True)
-  except (OSError,ValueError):pass
-  try:
-   request=self.mobile_root/'dashboard-command.json'
-   command=json.loads(request.read_text())
-   request.unlink(missing_ok=True)
-   if time.time()-command.get('time',0)>5:return
-   {'music':self.open_player,'media':self.open_media,'discord':self.open_discord,'settings':self.bloom_menu}.get(command.get('action'),lambda:None)()
-  except (OSError,ValueError,KeyError,TypeError):pass
 
  def room_worker(self):
   def request(payload):
@@ -200,7 +171,11 @@ class Dashboard(QWidget):
   if self.sakura_effects is None or not self.display_options.get('hardware_visualiser',False) or not self.sync_status:return
   try:
    playing=self.playing()
-   self.sakura_effects.set_color(tuple(self.theme_target().getRgb()[:3]))
+   if getattr(self,'_api_manual_color',None) is not None:
+    color=self._api_manual_color
+   else:
+    color=tuple(self.theme_target().getRgb()[:3])
+   self.sakura_effects.set_color(color)
    previous=self.sakura_effects.state_machine.last_audio
    self.sakura_effects.state_machine.set_audio_playing(playing)
    # Never let the native engine and the standalone visualiser own the LEDs together.
@@ -218,8 +193,57 @@ class Dashboard(QWidget):
     self.publish_chroma()
   except Exception as e:self.chroma_error='Sakura effects: '+str(e)
 
+ def apply_lighting(self,rgb,brightness,device):
+    self._api_manual_color=tuple(rgb)
+    self._api_manual_brightness=brightness
+    self._api_manual_devices=None if device=='all' else {device}
+    effects=self.sakura_effects
+    if effects is None:
+        raise RuntimeError('RGB hardware not available')
+    scale=min(1.0,max(0.0,brightness/100.0))*effects.safety.max_brightness
+    rgb_tuple=tuple(int(round(c*scale)) for c in rgb)
+    targets=('keyboard','ram1','ram2','mouse') if device=='all' else (('ram1','ram2') if device=='ram' else (device,))
+    if any(effects.device_map.get(k) is None for k in targets) and hasattr(effects, '_discover_devices'):
+        try: effects._discover_devices()
+        except Exception: pass
+    errors=[]
+    applied=[]
+    for key in targets:
+        eng_dev=effects.device_map.get(key)
+        if eng_dev is None:
+            errors.append(f'{key}: not discovered')
+            continue
+        if effects.engine is None:
+            errors.append(f'{key}: engine is None')
+            continue
+        zone_count={
+            'keyboard':effects.canvas.keyboard_zones,
+            'ram1':effects.canvas.ram1_zones,
+            'ram2':effects.canvas.ram2_zones,
+            'mouse':effects.canvas.mouse_zones,
+        }.get(key,0)
+        if zone_count==0:
+            errors.append(f'{key}: zone_count=0')
+            continue
+        device_colors=[rgb_tuple]*zone_count
+        try:
+            if key=='keyboard':
+                effects.engine.keyboard_zones(eng_dev,device_colors)
+            elif key=='mouse':
+                effects.engine.write_mouse(eng_dev,device_colors[0])
+            elif key in ('ram1','ram2'):
+                effects.engine.ram_zones(eng_dev,device_colors)
+            effects.safety.note_write(key,time.monotonic())
+        except Exception as exc:
+            errors.append(f'{key}: {exc}')
+            effects.safety.note_error(key)
+        applied.append(key)
+    if errors and (device != 'all' or not applied):
+        raise RuntimeError('; '.join(errors))
+    return {'applied': tuple(applied), 'color': list(rgb), 'brightness': brightness}
+
  def publish_chroma(self):
-  enabled=bool(self.display_options.get('hardware_visualiser',False) and self.playing() and self.sync_status)
+  enabled=bool(self.display_options.get('hardware_visualiser',False) and self.playing() and self.sync_status and getattr(self,'_api_manual_color',None) is None)
   color=self.theme_target().name()
   try:
    hint=json.loads((self.sync_root/'visor-command.json').read_text())
@@ -324,8 +348,9 @@ class Dashboard(QWidget):
    button=QPushButton(label);button.clicked.connect(fn);layout.addWidget(button)
   status=QLabel('');status.setWordWrap(True);layout.addWidget(status)
   dlg.exec()
- def bloom_menu(self):
+ def bloom_menu(self,center=None):
   if self.panel_active:return
+  self._bloom_center=center
   self.panel_active=True
   action=None
   try:
@@ -337,20 +362,22 @@ class Dashboard(QWidget):
      [('Device lighting',lambda:self.open_settings(1)),('Lighting effects',lambda:self.open_settings(3)),('Lighting Studio',self.open_lighting_studio),('RGB testing',lambda:self.open_settings(4))],
      [('Game settings',lambda:self.open_settings(0)),('Game profiles',self.open_profiles),('Game mappings',self.open_sync_settings),('Restart Game Sync',self.restart_game_sync)],
      [('Display settings',lambda:self.open_settings(2)),('Edit layout',self.editor.toggle),('Windowed' if self.isFullScreen() else 'Fullscreen',self.toggle_fullscreen)],
-     [('Discord',self.open_discord),('Pair phone',self.mobile.show_pairing)],
+     [('Discord',self.open_discord),('Pair phone',self.mobile.show_pairing),('Mavic Air',self.open_drone)],
      [('System settings',self.open_system),('Sakura Support',self.open_support),('Hide to tray',self.hide_to_tray),('Quit Sakura',self.close)]
     ]
-    choice=Bloom(self,self.accent,['Music','Lighting','Game Sync','Appearance','Connections','System'],main_menu=True).exec()-2
+    choice=Bloom(self,self.accent,['Music','Lighting','Game Sync','Appearance','Connections','System'],main_menu=True,center=getattr(self,'_bloom_center',None)).exec()-2
     if not 0<=choice<len(groups):return
     options=groups[choice]
     if len(options)==1:
      action=options[0][1]
    if action is None:
-    selection=Bloom(self,self.accent,[label for label,fn in options]).exec()-2
+    selection=Bloom(self,self.accent,[label for label,fn in options],center=getattr(self,'_bloom_center',None)).exec()-2
     if selection==-1 and not self.editor.active:action=self.bloom_again
     elif 0<=selection<len(options):action=options[selection][1]
   finally:self.panel_active=False
   if action:action()
+ def open_drone(self):
+  DronePage(self).exec()
  def restart_game_sync(self):
   try:
    if self.sync_status:self.write_setting('dashboard-restart.request',{})
@@ -392,7 +419,7 @@ class Dashboard(QWidget):
   if self.tray:self.tray.hide()
  def exit_from_tray(self):
   if self.close():QApplication.instance().quit()
- def bloom_again(self):QTimer.singleShot(0,self.bloom_menu)
+ def bloom_again(self):QTimer.singleShot(0,lambda c=getattr(self,'_bloom_center',None):self.bloom_menu(c))
  def toggle_fullscreen(self):
   self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
@@ -493,6 +520,14 @@ class Dashboard(QWidget):
   item=self.player.get('item') or {}
   if self.track[0]!='Nothing playing' and (self.local_playing is True or self.spotify_target or not item):return self.track
   return (item.get('name') or self.track[0],', '.join(a.get('name','') for a in item.get('artists',[])) or self.track[1])
+ def _precache_queue(self, items):
+  for it in items[:5]:
+   if self.metadata_stop.is_set():break
+   tid=it.get('id');purl=it.get('preview_url')
+   if tid and purl:
+    try:precache_url(purl,tid)
+    except Exception:pass
+
  def poll_metadata(self):
   while not self.metadata_stop.is_set():
    state=self.connect.state
@@ -565,6 +600,7 @@ class Dashboard(QWidget):
   petals=QCheckBox();petals.setChecked(bool(view.get('petals',True)));dform.addRow('Animated petals',petals)
   visual=QCheckBox();visual.setChecked(bool(view.get('visualiser',True)));dform.addRow('Spotify visualiser',visual)
   adaptive_theme=QCheckBox();adaptive_theme.setChecked(bool(view.get('album_theme',False)));dform.addRow('Colours from album artwork',adaptive_theme)
+  bloom_circle=QCheckBox();bloom_circle.setChecked(bool(view.get('bloom_at_circle',False)));dform.addRow('Open blossom at drawn circle centre',bloom_circle)
   fps=QComboBox();fps.addItems(['30 FPS','60 FPS']);fps.setCurrentIndex(0 if view.get('fps',60)==30 else 1);dform.addRow('Refresh rate',fps)
   optional=QWidget();features=QVBoxLayout(optional);tabs.addTab(optional,'Lighting effects')
   heading=QLabel('Sakura Lighting');heading.setStyleSheet('font-size:20px;font-weight:bold;color:#f478d7');features.addWidget(heading)
@@ -833,7 +869,7 @@ class Dashboard(QWidget):
    self.sync_root.mkdir(parents=True,exist_ok=True);tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(data,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
    game={k:v.isChecked() for k,v in controls.items()};game.update(combat=combat.text().strip(),device=device.currentText().strip(),threshold=threshold.value())
    self.write_setting('dashboard-game.request',game)
-   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),native_ram=native_ram.isChecked(),chroma_effect=chroma_effect.currentText(),ripple_duration=ripple_speed.value()/100,chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,rgb_verification='cached' if verification.currentIndex()==1 else 'full',rgb_minimal_devices=sorted(minimal_devices),chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
+   self.write_setting('dashboard-display.json',dict(self.display_options,sounds_enabled=sounds_enabled.isChecked(),sounds_volume=sounds_volume.value(),petals=petals.isChecked(),game_autohide=auto_hide.isChecked(),visualiser=visual.isChecked(),fps=30 if fps.currentIndex()==0 else 60,album_theme=adaptive_theme.isChecked(),bloom_at_circle=bloom_circle.isChecked(),hardware_visualiser=hardware_visualiser.isChecked(),native_ram=native_ram.isChecked(),chroma_effect=chroma_effect.currentText(),ripple_duration=ripple_speed.value()/100,chroma_rate=60 if chroma_rate.currentIndex()==1 else 30,rgb_verification='cached' if verification.currentIndex()==1 else 'full',rgb_minimal_devices=sorted(minimal_devices),chroma_adaptive=chroma_adaptive.isChecked(),chroma_visor=chroma_visor.isChecked(),visor_challenge=visor_challenge.isChecked(),room_sync=room_sync.isChecked(),room_device=room_device.text().strip() or 'bulb,cupboard'));self.load_display();self.publish_chroma()
   except OSError as e:QMessageBox.warning(self,'RGB settings',str(e))
   if not self.sync_status:self.sync_started=False;self.ensure_sync()
  def write_setting(self,name,data):
@@ -904,6 +940,7 @@ class Dashboard(QWidget):
  def closeEvent(self, event):
   if getattr(self,'_closing_sakura',False):event.ignore();return
   self._closing_sakura=True
+  self.api.stop()
   self.media_direction.close()
   self.hide();self.sounds.shutdown()
   QApplication.instance().setQuitOnLastWindowClosed(True)
@@ -979,10 +1016,10 @@ class Dashboard(QWidget):
  def mouseReleaseEvent(self,e):
   if self.editor.release():return
   pts=self.circle_points;self.circle_points=[]
-  if len(pts)<12:return
+  if len(pts)<8:return
   cx=sum(x for x,y in pts)/len(pts);cy=sum(y for x,y in pts)/len(pts);r=[math.hypot(x-cx,y-cy) for x,y in pts];avg=sum(r)/len(r)
   angles=[math.atan2(y-cy,x-cx) for x,y in pts];travel=sum(math.atan2(math.sin(b-a),math.cos(b-a)) for a,b in zip(angles,angles[1:]))
-  if 65<avg<280 and abs(travel)>5.35 and max(r)-min(r)<avg*.85 and math.dist(pts[0],pts[-1])<avg*.5:self.bloom_menu()
+  if 40<avg<360 and abs(travel)>4.1 and max(r)-min(r)<avg*1.15 and math.dist(pts[0],pts[-1])<avg*.95:self.bloom_menu((cx*self.width()/1920,cy*self.height()/720) if self.display_options.get('bloom_at_circle',False) else None)
  def paintEvent(self,e):
   self.editor.begin()
   target=self.theme_target()

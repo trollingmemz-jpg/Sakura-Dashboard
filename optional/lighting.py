@@ -1,7 +1,15 @@
 """Sakura Lighting: standalone user-space RGB controller."""
-import sys, os, json, math, time, colorsys, stat, shutil, threading, fcntl, socket, random, re, struct, select
+import sys, os, json, math, time, colorsys, stat, shutil, threading, fcntl, socket, random, re, struct, select, traceback, logging
 from pathlib import Path
 HOME=Path.home()
+LOG=HOME/'.config/sakura-lighting'
+LOG.mkdir(parents=True,exist_ok=True)
+logging.basicConfig(filename=LOG/'engine.log',level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
+def log_err(msg):
+    logging.exception(msg)
+def _thread_exc_hook(args):
+    log_err('Uncaught thread exception: '+(args.exc_value and str(args.exc_value) or 'unknown'))
+threading.excepthook=_thread_exc_hook
 ROOT=HOME/'.local/share/sakura-lighting'
 CONFIG=HOME/'.config/sakura-lighting'
 SYNC=HOME/'.config/sakura-game-sync/dashboard-rgb.json'
@@ -167,35 +175,18 @@ def chroma_data(now=None,data=None):
             if isinstance(c,str) and len(c)==7 and c.startswith('#'):palette.append(tuple(int(c[i:i+2],16) for i in (1,3,5)))
         return rgb,bars,dict(bass_energy=lighting_bass_level(bars,data.get('bass_energy')),effect=data.get('effect') if data.get('effect') in ('Spectrum','Bass shockwave','Centre ripple','Custom path','Canvas ripple','Volume-paced ripple','Ambient flow','Album palette','Automatic') else 'Spectrum',palette=palette,adaptive=bool(data.get('adaptive',True)),rate=60 if data.get('rate')==60 else 30,ripple_duration=max(.25,min(2.,float(data.get('ripple_duration',.75)))),visor=bool(data.get('visor',True)),direction=-1 if data.get('visor_direction')==-1 else 1,command_at=float(data.get('visor_command_at',0)),challenge=bool(data.get('visor_challenge',False)),heartbeat=float(data['heartbeat']))
     except (AttributeError,KeyError,TypeError,ValueError,OverflowError):return None
-def ripple_envelope(waves, now, duration):
-    """Shared transient envelope: clean attack, smooth decay, then true rest."""
-    peak=0.0
-    for started,strength in waves or ():
-        age=now-started
-        if not 0<=age<ripple_lifetime(duration):
-            continue
-        _,crest=ripple_sample(.5,age,duration,strength,max(.055,1.1/max(1,12)))
-        peak=max(peak,crest)
-    return max(0.0,min(1.0,peak))
-
 def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),beat_age=10.,now=0.,ripples=None,duration=.75):
     def level(lo,hi):
         values=bars[lo:hi]
         return sum(values)/len(values) if values else 0.
-    pulse=ripple_envelope(ripples,now,duration)
-    # Every effect gets the same musical attack/decay envelope. The effect only
-    # decides how that energy is spatially expressed.
-    gain=0.72+0.28*pulse
-    def rgb(v,color=base):
-        return tuple(round(c*brightness/100*(.08+.92*max(0.,min(1.,v))*gain)) for c in color)
+    def rgb(v,color=base):return tuple(round(c*brightness/100*(.08+.92*max(0.,min(1.,v)))) for c in color)
     if effect=='Ambient flow':
-        energy=level(0,65)
-        motion=.5+.5*math.sin(now*2.2-i*math.tau/max(1,count)) if count else .5
-        return [rgb(.2+.55*energy+.25*motion) for i in range(count)]
+        energy=level(0,65);return [rgb(.2+.55*energy+.25*(1+math.sin(now*2-i*math.tau/max(1,count)))/2) for i in range(count)]
     if effect=='Bass shockwave':
         return [rgb(max(level(0,12)*.35,max(0.,1-abs(i/max(1,count-1)-beat_age*2.5)*5)*max(0.,1-beat_age))) for i in range(count)]
     if effect=='Centre ripple':
         waves=((now-beat_age,1.),) if ripples is None else ripples
+        # One normalized two-sided wave, with a soft crest and trailing glow.
         positions={i:[abs(i/max(1,count-1)-.5)*2 if count>1 else 0.] for i in range(count)}
         return path_ripple_frame(base,count,brightness,positions,waves,now,duration)
     if effect=='Album palette' and palette:
@@ -205,7 +196,6 @@ def reactive_frame(base,bars,key,count,brightness,effect='Spectrum',palette=(),b
         energy=level(0,20) if key=='ram1' else level(20,65)
         return [rgb(max(0.,min(1.,energy*count-i))) for i in range(count)]
     return [rgb(level(i*80//count,max(i*80//count+1,(i+1)*80//count))) for i in range(count)]
-
 def canvas_led_point(key,index,count):
     # K55 CORE exposes ten horizontal lighting zones, not ten individual keys.
     if key=='keyboard':
@@ -553,6 +543,7 @@ def main():
     screen=QDBusInterface('org.freedesktop.ScreenSaver','/ScreenSaver','org.freedesktop.ScreenSaver',QDBusConnection.sessionBus())
     screen.setTimeout(250)
     state['locked']=False
+    shutdown={'fn':lambda:None}
     def check_lock():
         reply=screen.call('GetActive')
         if reply.arguments() and isinstance(reply.arguments()[0],bool):state['locked']=reply.arguments()[0]
@@ -628,6 +619,12 @@ def main():
                 try:mouse_client.disconnect()
                 except Exception:pass
             mouse_client=None;mouse_device=None;last.pop('mouse',None)
+        def full_shutdown():
+            disconnect();disconnect_mouse()
+            for g in retired:
+                if g.thread.is_alive():
+                    g.thread.join(timeout=2)
+        shutdown['fn']=full_shutdown
         write_ms={};maintenance_ms=0.
         multiplier=1.0; blended={};deadline=time.monotonic();fps=0.;previous_frame=0.;packet=None;rate=30;last_write={};bass_avg=0.;beat_at=-100.;ripples=[];dynamic_waves=[];dynamic_speed=1.;dynamic_at=None;ripple_level=0.;ripple_floor=0.;path_segments=[];path_checked=-100.;path_inventory=None;canvas_layout={};canvas_checked=-100.;visor_layout_cache=None;visor_counts_cache=None;visor_positions={};gain_peak=.5; transitions={}; targets={}; consumed_commands={};challenge=VisorChallenge();studio_packet=None;studio_was_active=False;studio_status_at=0.;drop_accent=DropAccent();music_gain=0.;music_gain_at=None
         while not halt.wait(max(0.,deadline-time.monotonic())):
@@ -738,18 +735,22 @@ def main():
                 dt=1/max(1,rate) if music_gain_at is None else now-music_gain_at;music_gain_at=now
                 music_gain=music_brightness_gain(bars,meta.get('bass_energy',0.),music_gain,dt)
                 bass=max(sum(bars[:12])/12,meta.get('bass_energy',0.)*.65);energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
-                # One shared transient detector feeds every effect. Centre ripple,
-                # spectrum, ambient flow, album palette, etc. all receive the same
-                # clean attack/decay event; each effect decides how to render it.
-                low=meta.get('bass_energy',0.)
-                bass_present=low>=.20
-                raw=min(1.,max(0.,(low-.16)/.64)) if bass_present else 0.
-                ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.045)))
-                ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
-                strength=max(ripple_level,min(1.,bass/max(.45,gain_peak)))
-                onset=strength>max(.055,ripple_floor+.03)
-                trigger=bass_present and ((onset and now-beat_at>=.18) or (strength>=.075 and now-beat_at>=.36))
-                if trigger:strength=max(.18,strength)
+                # Centre ripple responds to concentrated low-end energy as well
+                # as attacks; sustained bass can emit a spaced train of waves.
+                if effect_name in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple'):
+                    # Dedicated bass measurement detects quiet fundamentals even under louder harmonics.
+                    low=meta.get('bass_energy',0.)
+                    bass_present=low>=.20
+                    raw=min(1.,max(0.,(low-.16)/.64)) if bass_present else 0.
+                    ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.045)))
+                    ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
+                    strength=ripple_level
+                    onset=strength>max(.055,ripple_floor+.03)
+                    trigger=bass_present and ((onset and now-beat_at>=.18) or (strength>=.075 and now-beat_at>=.36))
+                    if trigger:strength=max(.18,strength)
+                else:
+                    trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
+                    strength=max(0.,min(1.,bass/max(.45,gain_peak)))
                 if effect_name=='Volume-paced ripple':
                     # Integrate wave phase so changing audio level changes velocity, not position.
                     dt=0. if dynamic_at is None else max(0.,min(.1,now-dynamic_at));dynamic_at=now
@@ -896,7 +897,9 @@ def main():
         for group in retired:group.thread.join()
     thread=threading.Thread(target=worker,daemon=True);thread.start()
     def close():
-        halt.set();state['active']=False;mobile_status.unlink(missing_ok=True)
+        halt.set();state['active']=False
+        try: shutdown['fn']()
+        except Exception: log_err('Engine shutdown cleanup failed')
         if studio_socket:studio_socket.close();studio_path.unlink(missing_ok=True)
         (CONFIG/'studio-preview-status.json').unlink(missing_ok=True)
         if headless:

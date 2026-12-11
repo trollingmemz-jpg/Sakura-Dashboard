@@ -109,17 +109,6 @@ def status():
     if not out['lighting']:
         profile=dashboard_lighting()
         if profile:out['lighting']=dashboard_devices(profile)
-    out['dashboard']=False;out['bars']=[];out['sync']={};out['playing']=False
-    dash=read(ROOT/'dashboard.json')
-    if dash and time.time()-dash.get('time',0)<10:
-        out['dashboard']=True
-        out['bars']=dash.get('bars',[])[:80] if isinstance(dash.get('bars'),list) else []
-        out['sync']=dash.get('sync',{}) if isinstance(dash.get('sync'),dict) else {}
-        out['playing']=bool(dash.get('playing'))
-        media=dash.get('media') or {}
-        for key in ('title','artist'):
-            if media.get(key):out['media'][key]=media[key]
-    out['art']=(ROOT/'art.jpg').exists() and out['media'].get('title','Nothing playing')!='Nothing playing'
     return out
 
 def percent(value):
@@ -140,8 +129,6 @@ def command(data):
         run('loginctl','lock-session')
     elif action=='sleep':
         subprocess.Popen(['systemctl','suspend'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    elif action in ('music','media','discord','settings'):
-        atomic(ROOT/'dashboard-command.json',{'time':time.time(),'action':action})
     elif action=='lighting':
         device=data.get('device')
         color=data.get('color')
@@ -186,24 +173,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if payload:
             self.wfile.write(payload)
-    def reply_file(self,code,ctype,data):
-        self.send_response(code)
-        self.send_header('Content-Type',ctype)
-        self.send_header('Content-Length',str(len(data)))
-        self.send_header('Cache-Control','no-store')
-        self.end_headers()
-        self.wfile.write(data)
     def authorized(self):
         return hmac.compare_digest(self.headers.get('Authorization','').encode(),('Bearer '+self.server.token).encode())
     def do_GET(self):
         if not self.authorized():
             return self.reply(401)
-        if self.path.split('?',1)[0]=='/v1/art':
-            try:
-                data=(ROOT/'art.jpg').read_bytes()
-            except OSError:
-                return self.reply(404)
-            return self.reply_file(200,'image/jpeg',data)
         if self.path!='/v1/status':
             return self.reply(404)
         try:

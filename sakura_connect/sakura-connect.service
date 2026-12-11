@@ -1,0 +1,15 @@
+[Unit]
+Description=Sakura Connect live MP3 origin
+After=pipewire-pulse.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/sakura-connect/stream.env
+ExecStart=/usr/bin/python3 "/run/media/system/GAMES/Downloads/Sakura-Dashboard-Prototype/sakura_connect/stream.py"
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

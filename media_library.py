@@ -4,14 +4,14 @@ from urllib.parse import urlsplit,urlunsplit
 def clean_url(url):
  p=urlsplit(str(url))
  host=(p.hostname or '').lower()
- allowed=any(host==x or host.endswith('.'+x) for x in ('miruro.cx','miruro.tv','mangadex.org'))
+ allowed=any(host==x or host.endswith('.'+x) for x in ('miruro.cx','miruro.tv','miruro.online','miruro.bz','mangadex.org','anilist.co'))
  if not allowed or p.scheme!='https' or p.username or p.password:return ''
  return urlunsplit(('https',host,p.path,'',''))
 def normalize(d):
  url=clean_url(d.get('url',''))
  if not url:raise ValueError('Unsupported media URL')
- source='MangaDex' if 'mangadex.org' in urlsplit(url).hostname else 'Miruro'
- kind='manga' if source=='MangaDex' else 'anime'
+ host=urlsplit(url).hostname;source='MangaDex' if 'mangadex.org' in host else 'AniList' if 'anilist.co' in host else 'Miruro'
+ kind='manga' if (source=='MangaDex' or '/manga/' in url) else 'anime'
  title=str(d.get('title','')).strip()[:250]
  part=str(d.get('episode','')).strip()[:80]
  if not title or not part:raise ValueError('Title and episode/chapter required')
@@ -29,7 +29,7 @@ class Library:
  def db(self):return sqlite3.connect(self.path,timeout=5)
  def record(self,d):
   with self.db() as db:
-   db.execute('INSERT INTO history VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(url,part) DO UPDATE SET title=excluded.title,position=excluded.position,duration=excluded.duration,genres=CASE WHEN excluded.genres="" THEN history.genres ELSE excluded.genres END,updated=excluded.updated',(d['url'],d['part'],d['source'],d['kind'],d['title'],d['position'],d['duration'],d['genres'],time.time()))
+   db.execute('INSERT INTO history VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(url,part) DO UPDATE SET title=excluded.title,position=excluded.position,duration=excluded.duration,genres=CASE WHEN excluded.genres="" THEN history.genres ELSE excluded.genres END,updated=excluded.updated',(d['url'],d['part'],d['source'],d['kind'],d['title'],d['position'],d['duration'],d['genres'],float(d.get('updated') or time.time())))
  def recent(self,kind=None):
   with self.db() as db:
    db.row_factory=sqlite3.Row

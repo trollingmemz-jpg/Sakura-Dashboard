@@ -1,0 +1,16 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "sakura connect",
+      "intents": [
+        {"name": "PlayIntent", "samples": ["play the live stream", "start streaming", "play live audio"]},
+        {"name": "AMAZON.CancelIntent", "samples": []},
+        {"name": "AMAZON.HelpIntent", "samples": []},
+        {"name": "AMAZON.StopIntent", "samples": []},
+        {"name": "AMAZON.PauseIntent", "samples": []},
+        {"name": "AMAZON.ResumeIntent", "samples": []},
+        {"name": "AMAZON.NavigateHomeIntent", "samples": []}
+      ]
+    }
+  }
+}
