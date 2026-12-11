@@ -11,7 +11,7 @@ class Bloom(InlinePanel):
   self.setAutoFillBackground(False)
   self.setStyleSheet('background: transparent; border: none;')
   self.setMouseTracking(True);self.accent=QColor(accent);self.labels=list(labels) if labels is not None else ['Lighting','Games','Connections','Appearance','System']
-  self.started=time.monotonic();self.closing=None;self.choice=-1;self.cursor=None;self.submenu=labels is not None and not main_menu
+  self.started=time.monotonic();self.closing=None;self.choice=-1;self.cursor=None;self.submenu=labels is not None and not main_menu;self.speed=max(.5,min(1.5,float(getattr(parent,'display_options',{}).get('bloom_speed',100))/100))
   self.timer=QTimer(self);self.timer.timeout.connect(self.update);self.timer.start(16)
   self.path=QPainterPath();self.path.moveTo(0,74)
   self.path.cubicTo(-28,46,-63,6,-63,-29);self.path.cubicTo(-63,-65,-25,-79,0,-63)
@@ -33,9 +33,9 @@ class Bloom(InlinePanel):
    self.dismiss();return True
   return super().eventFilter(obj,event)
  def geometry_at(self,i,elapsed):
-  n=len(self.labels);step=.27 if not self.submenu else .16
+  n=len(self.labels);step=(.27 if not self.submenu else .16)/self.speed
   t=max(0,min(1,(elapsed-i*step)/step))
-  if self.closing is not None:t=1-max(0,min(1,(time.monotonic()-self.closing-(n-1-i)*.045)/.12))
+  if self.closing is not None:t=1-max(0,min(1,(time.monotonic()-self.closing-(n-1-i)*.045/self.speed)/(.12/self.speed)))
   u=(1-math.cos(math.pi*t))/2;a=-math.pi/2+i*2*math.pi/n
   b=a-(1-u)*2*math.pi/n if i else a
   x=65*math.cos(b)*(1 if i else u);y=65*math.sin(b)*(1 if i else u)
@@ -78,7 +78,7 @@ class Bloom(InlinePanel):
   p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing)
   p.translate(self.width()/2,self.height()/2);s=min(self.width(),self.height())/360;p.scale(s,s)
   elapsed=time.monotonic()-self.started
-  if self.closing is not None and time.monotonic()-self.closing>=max(.30,(len(self.labels)-1)*.045+.12):
+  if self.closing is not None and time.monotonic()-self.closing>=max(.30/self.speed,((len(self.labels)-1)*.045+.12)/self.speed):
    QTimer.singleShot(0,lambda:self.done(1 if self.choice==-2 else self.choice+2 if self.choice>=0 else 0));return
   primary=self.hit(self.cursor,elapsed) if self.closing is None else -1
   paths=[self.transformed_path(i,elapsed) for i in range(len(self.labels))]
@@ -114,9 +114,9 @@ class Bloom(InlinePanel):
      p.restore()
    p.restore()
   for i,label in enumerate(self.labels):
-   step=.27 if not self.submenu else .16
+   step=(.27 if not self.submenu else .16)/self.speed
    if elapsed<(i+1)*step:continue
-   if self.closing is not None and time.monotonic()-self.closing>(len(self.labels)-1-i)*.045:continue
+   if self.closing is not None and time.monotonic()-self.closing>(len(self.labels)-1-i)*.045/self.speed:continue
    a=-math.pi/2+i*2*math.pi/len(self.labels);x=92*math.cos(a);y=92*math.sin(a)
    font=QFont('Sans Serif')
    font.setPixelSize(11 if len(label)>12 else 13)
@@ -126,7 +126,7 @@ class Bloom(InlinePanel):
    color=QColor('#f1ddec')
    if self.cursor is not None and math.hypot(self.cursor.x()-x,self.cursor.y()-y)<38:
     color=QColor(self.accent).lighter(135)
-   color.setAlphaF(max(0.,min(1.,(elapsed-(i+1)*step)/.16)))
+   color.setAlphaF(max(0.,min(1.,(elapsed-(i+1)*step)/(.16/self.speed)))
    p.setPen(color)
    p.drawText(QRectF(x-49,y-22,98,44),Qt.AlignmentFlag.AlignCenter|Qt.TextFlag.TextWordWrap,label)
   p.setBrush(QColor('#160e20'));p.setPen(QPen(self.accent,1));p.drawEllipse(QPointF(0,0),30,30)
