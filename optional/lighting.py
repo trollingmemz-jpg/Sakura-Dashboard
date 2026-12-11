@@ -738,22 +738,18 @@ def main():
                 dt=1/max(1,rate) if music_gain_at is None else now-music_gain_at;music_gain_at=now
                 music_gain=music_brightness_gain(bars,meta.get('bass_energy',0.),music_gain,dt)
                 bass=max(sum(bars[:12])/12,meta.get('bass_energy',0.)*.65);energy=max(bars);gain_peak=max(.25,energy,gain_peak*.998)
-                # Centre ripple responds to concentrated low-end energy as well
-                # as attacks; sustained bass can emit a spaced train of waves.
-                if effect_name in ('Centre ripple','Custom path','Canvas ripple','Volume-paced ripple'):
-                    # Dedicated bass measurement detects quiet fundamentals even under louder harmonics.
-                    low=meta.get('bass_energy',0.)
-                    bass_present=low>=.20
-                    raw=min(1.,max(0.,(low-.16)/.64)) if bass_present else 0.
-                    ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.045)))
-                    ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
-                    strength=ripple_level
-                    onset=strength>max(.055,ripple_floor+.03)
-                    trigger=bass_present and ((onset and now-beat_at>=.18) or (strength>=.075 and now-beat_at>=.36))
-                    if trigger:strength=max(.18,strength)
-                else:
-                    trigger=bass>max(.16,bass_avg+.075) and now-beat_at>.10
-                    strength=max(0.,min(1.,bass/max(.45,gain_peak)))
+                # One shared transient detector feeds every effect. Centre ripple,
+                # spectrum, ambient flow, album palette, etc. all receive the same
+                # clean attack/decay event; each effect decides how to render it.
+                low=meta.get('bass_energy',0.)
+                bass_present=low>=.20
+                raw=min(1.,max(0.,(low-.16)/.64)) if bass_present else 0.
+                ripple_level+=(raw-ripple_level)*(1-math.exp(-1/(max(1,rate)*.045)))
+                ripple_floor+=(ripple_level-ripple_floor)*(1-math.exp(-1/(max(1,rate)*.45)))
+                strength=max(ripple_level,min(1.,bass/max(.45,gain_peak)))
+                onset=strength>max(.055,ripple_floor+.03)
+                trigger=bass_present and ((onset and now-beat_at>=.18) or (strength>=.075 and now-beat_at>=.36))
+                if trigger:strength=max(.18,strength)
                 if effect_name=='Volume-paced ripple':
                     # Integrate wave phase so changing audio level changes velocity, not position.
                     dt=0. if dynamic_at is None else max(0.,min(.1,now-dynamic_at));dynamic_at=now
