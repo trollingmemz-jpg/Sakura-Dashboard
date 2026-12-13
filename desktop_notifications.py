@@ -15,6 +15,7 @@ class Notifications(QObject):
         self.started=0.
         self.dismissed=None
         self.hit=QRectF()
+        self.control_hit=QRectF()
         self.enabled=True
         self.buffer=""
         self.fields=None
@@ -43,6 +44,17 @@ class Notifications(QObject):
                     item=(app[:100],title[:240],body[:500],time.time())
                     self.history.appendleft(item)
                     if self.enabled:self.pending.append(item)
+    def push_control(self, device):
+        device=str(device or 'RGB device')
+        item=('Sakura','RGB control',f'Another service is controlling {device} — click to return control to Sakura',time.time(),'control',device)
+        self.history.appendleft(item)
+        self.pending.append(item)
+
+    def control_device(self):
+        if self.current and len(self.current)>=6 and self.current[4]=='control':
+            return self.current[5]
+        return None
+
     def dismiss(self):
         if self.current and self.dismissed is None:self.dismissed=time.monotonic()
     def default_rect(self,rect):
@@ -67,7 +79,7 @@ class Notifications(QObject):
             opacity=t*t*(3-2*t)
             if self.dismissed is not None:
                 t=min(1.,(now-self.dismissed)/.3);opacity*=1-t*t*(3-2*t)
-            app,title,body,_=self.current
+            app,title,body,*_=self.current
         else:
             app,title,body="Sakura","Notification preview","Drag to move or resize"
             opacity=1.
@@ -97,7 +109,9 @@ class Notifications(QObject):
         p.save();p.translate(x,y);p.scale(scale,scale);p.rotate(35)
         petal=QPainterPath();petal.moveTo(0,9);petal.cubicTo(-11,-1,-8,-13,0,-8);petal.cubicTo(8,-13,11,-1,0,9);petal.closeSubpath()
         p.setBrush(Qt.NoBrush);p.setPen(QPen(accent,1.4));p.drawPath(petal);p.restore();p.restore()
-        if not preview and opacity>.75:self.hit=QRectF(x-16*scale,y-16*scale,32*scale,32*scale)
+        if not preview and opacity>.75:
+            self.hit=QRectF(x-16*scale,y-16*scale,32*scale,32*scale)
+            if self.control_device() is not None:self.hit=QRectF(full)
     def visible(self):
         return self.enabled and bool(self.current or self.pending)
     def close(self):
