@@ -17,6 +17,7 @@ import threading
 ROOT = Path.home() / '.config/sakura-mobile'
 LIGHT = Path.home() / '.config/sakura-lighting'
 SYNC = Path.home() / '.config/sakura-game-sync/dashboard-rgb.json'
+CONTROL = LIGHT / 'mobile-control.json'
 LIGHT_COMMAND_LOCK=threading.Lock()
 
 def run(*args):
@@ -39,6 +40,42 @@ def lighting():
     if time.time() - p.get('heartbeat', 0) > 4 or read(SYNC).get('mode') != 'off':
         return {}
     return p
+
+def mobile_control():
+    p=read(CONTROL)
+    return p if p.get('owner')=='mobile' else {}
+
+def begin_mobile_control(device, profile):
+    state=mobile_control()
+    if not state:
+        state={'version':1,'owner':'mobile','started':time.time(),'devices':{},'previous_overrides':{}}
+    devices=state.setdefault('devices',{})
+    previous=state.setdefault('previous_overrides',{})
+    if device not in devices:
+        old=profile.get('mobile_overrides',{}).get(device) if isinstance(profile.get('mobile_overrides'),dict) else None
+        previous[device]=old
+        devices[device]={'started':time.time()}
+    atomic(CONTROL,state)
+
+def end_mobile_control():
+    state=mobile_control()
+    if not state:return False
+    profile=read(SYNC)
+    if not isinstance(profile,dict):return False
+    overrides=profile.get('mobile_overrides',{})
+    if not isinstance(overrides,dict):overrides={}
+    previous=state.get('previous_overrides',{})
+    for device in state.get('devices',{}):
+        if device in previous and previous[device] is not None:
+            overrides[device]=previous[device]
+        else:
+            overrides.pop(device,None)
+    if overrides:profile['mobile_overrides']=overrides
+    else:profile.pop('mobile_overrides',None)
+    atomic(SYNC,profile)
+    try:CONTROL.unlink()
+    except OSError:pass
+    return True
 
 def dashboard_lighting():
     p=read(SYNC)
@@ -74,7 +111,7 @@ def optional(*args):
         return ''
 
 def status():
-    out = {'name': socket.gethostname(), 'stats': {}, 'media': {}, 'lighting': {}}
+    out = {'name': socket.gethostname(), 'stats': {}, 'media': {}, 'lighting': {}, 'mobile_control': mobile_control()}
     try:
         m = dict((line.split(':')[0], int(line.split()[1])) for line in Path('/proc/meminfo').read_text().splitlines())
         out['stats']['memory'] = round(100 * (1 - m['MemAvailable']/m['MemTotal']))
@@ -121,10 +158,13 @@ def command(data):
     media={'previous':'previous','next':'next','play_pause':'play-pause'}
     if action in media:
         if action in ('previous','next'):
+            end_mobile_control()
             atomic(Path.home()/'.config/sakura-game-sync/visor-command.json',{'time':time.time(),'direction':-1 if action=='previous' else 1})
         run('playerctl',media[action])
     elif action=='volume':
         run('wpctl','set-volume','@DEFAULT_AUDIO_SINK@',str(percent(data.get('percent')))+'%')
+    elif action=='end_control':
+        end_mobile_control()
     elif action=='lock':
         run('loginctl','lock-session')
     elif action=='sleep':
@@ -139,6 +179,7 @@ def command(data):
         if profile:
             if device not in dashboard_devices(profile):
                 raise RuntimeError('Lighting device disabled')
+            begin_mobile_control(device,profile)
             # Only update the selected device; retain the active controller and all other settings.
             profile.setdefault('mobile_overrides',{})[device]={'color':[int(color[i:i+2],16) for i in (1,3,5)],'brightness':level}
             if read(SYNC).get('mode')!=profile['mode']:
