@@ -628,9 +628,9 @@ class Dashboard(QWidget):
      self.art_palette=[QColor.fromHsvF((k+.5)/18,.95,.95).name() for k in sorted(buckets,key=buckets.get,reverse=True)[:4]]
    if not url:self.art=QImage();self.art_url='';self.art_accent=QColor('#f478d7');self.art_palette=[]
   except (OSError,ValueError,TypeError,KeyError):pass
-  def open_effect_maker(self):
-   from effect_maker import open_effect_maker
-   open_effect_maker(self)
+ def open_effect_maker(self):
+  from effect_maker import open_effect_maker
+  open_effect_maker(self)
  def open_lighting_studio(self):
   from lighting_studio import open_studio
   open_studio(self)
