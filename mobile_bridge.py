@@ -60,22 +60,26 @@ def begin_mobile_control(device, profile):
 def end_mobile_control():
     state=mobile_control()
     if not state:return False
-    profile=read(SYNC)
-    if not isinstance(profile,dict):return False
-    overrides=profile.get('mobile_overrides',{})
-    if not isinstance(overrides,dict):overrides={}
-    previous=state.get('previous_overrides',{})
-    for device in state.get('devices',{}):
-        if device in previous and previous[device] is not None:
-            overrides[device]=previous[device]
-        else:
-            overrides.pop(device,None)
-    if overrides:profile['mobile_overrides']=overrides
-    else:profile.pop('mobile_overrides',None)
-    atomic(SYNC,profile)
-    try:CONTROL.unlink()
-    except OSError:pass
-    return True
+    try:
+        profile=read(SYNC)
+        if not isinstance(profile,dict):return False
+        overrides=profile.get('mobile_overrides',{})
+        if not isinstance(overrides,dict):overrides={}
+        previous=state.get('previous_overrides',{})
+        devices=state.get('devices',{})
+        if not isinstance(devices,dict):devices={}
+        for device in devices:
+            if device in previous and previous[device] is not None:
+                overrides[device]=previous[device]
+            else:
+                overrides.pop(device,None)
+        if overrides:profile['mobile_overrides']=overrides
+        else:profile.pop('mobile_overrides',None)
+        atomic(SYNC,profile)
+        return True
+    finally:
+        try:CONTROL.unlink()
+        except OSError:pass
 
 def dashboard_lighting():
     p=read(SYNC)
