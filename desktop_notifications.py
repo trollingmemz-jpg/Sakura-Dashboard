@@ -78,7 +78,7 @@ class Notifications(QObject):
             if self.current is None and self.pending:
                 self.current=self.pending.popleft();self.started=now;self.dismissed=None
             if self.current is None:return
-            if now-self.started>=6 and self.dismissed is None:self.dismissed=now
+            if self.control_device() is None and now-self.started>=6 and self.dismissed is None:self.dismissed=now
             t=min(1.,(now-self.started)/.3)
             opacity=t*t*(3-2*t)
             if self.dismissed is not None:
