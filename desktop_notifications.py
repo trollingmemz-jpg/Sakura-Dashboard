@@ -55,6 +55,10 @@ class Notifications(QObject):
             return self.current[5]
         return None
 
+    def clear_controls(self):
+        self.pending=deque((item for item in self.pending if not (len(item)>=5 and item[4]=='control')),maxlen=12)
+        if self.control_device() is not None:self.dismissed=time.monotonic()
+
     def dismiss(self):
         if self.current and self.dismissed is None:self.dismissed=time.monotonic()
     def default_rect(self,rect):
