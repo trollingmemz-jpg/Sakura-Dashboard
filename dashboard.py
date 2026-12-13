@@ -95,6 +95,10 @@ class Dashboard(QWidget):
   self.game_autohide=AutoHide(self)
   self.tray=None;self.tray_hidden=False;self.tray_lyrics=False
   self.notifications=Notifications(self)
+  self.mobile_control_path=Path.home()/'.config/sakura-lighting/mobile-control.json'
+  self.mobile_control_state={}
+  self.mobile_control_track=None
+  self.mobile_control_timer=QTimer(self);self.mobile_control_timer.timeout.connect(self.refresh_mobile_control);self.mobile_control_timer.start(250)
   from support_panel import SupportReplyMonitor
   self.support_reply_monitor=SupportReplyMonitor(self)
   self.editor=LayoutEditor(self)
@@ -445,7 +449,7 @@ class Dashboard(QWidget):
   def history():
    panel=InlinePanel(self);panel.setWindowTitle('Notifications');items=QVBoxLayout(panel)
    toggle=QCheckBox('Mirror desktop notifications');toggle.setChecked(self.notifications.enabled);toggle.toggled.connect(lambda value:setattr(self.notifications,'enabled',value));items.addWidget(toggle)
-   for app,title,body,stamp in self.notifications.history:
+   for app,title,body,stamp,*_ in self.notifications.history:
     label=QLabel(time.strftime('%H:%M',time.localtime(stamp))+'  ·  '+app+'\n'+title+'\n'+body);label.setTextFormat(Qt.TextFormat.PlainText);label.setWordWrap(True);items.addWidget(label)
    panel.exec()
   for label,fn in [('Notifications',history),('Check for updates and relaunch',relaunch),('View update log',logs),('Copy diagnostics',lambda:QApplication.clipboard().setText(info.text()+'\n'+log.text()))]:
@@ -466,6 +470,67 @@ class Dashboard(QWidget):
     pending[0]=0.;button.setEnabled(True);status.setText(result.get('error') or 'Spotify connected successfully.')
   button=QPushButton('Connect Spotify');button.clicked.connect(login);layout.addRow(button)
   timer=QTimer(dlg);timer.timeout.connect(update);timer.start(500);dlg.exec();timer.stop()
+ def read_mobile_control(self):
+  try:
+   data=json.loads(self.mobile_control_path.read_text())
+   return data if isinstance(data,dict) and data.get('owner')=='mobile' else {}
+  except (OSError,ValueError,TypeError):
+   return {}
+
+ def release_mobile_control(self,reason='manual'):
+  state=self.read_mobile_control()
+  if not state:return False
+  try:
+   profile=json.loads((self.sync_root/'dashboard-rgb.json').read_text())
+  except (OSError,ValueError):
+   profile={}
+  if not isinstance(profile,dict):profile={}
+  previous=state.get('previous_overrides',{})
+  overrides=profile.get('mobile_overrides',{})
+  if not isinstance(overrides,dict):overrides={}
+  devices=state.get('devices',{})
+  if not isinstance(devices,dict):devices={}
+  for device in devices:
+   if device in previous and previous[device] is not None:
+    overrides[device]=previous[device]
+   else:
+    overrides.pop(device,None)
+  if overrides:profile['mobile_overrides']=overrides
+  else:profile.pop('mobile_overrides',None)
+  try:
+   tmp=self.sync_root/'dashboard-rgb.tmp';tmp.write_text(json.dumps(profile,indent=2));tmp.replace(self.sync_root/'dashboard-rgb.json')
+   self.mobile_control_path.unlink(missing_ok=True)
+  except OSError as exc:
+   self.notifications.push_control('RGB device')
+   self.chroma_error='RGB control release failed: '+str(exc)
+   return False
+  self.mobile_control_state={}
+  self.mobile_control_track=None
+  self.notifications.clear_controls()
+  self.notifications.dismiss()
+  self.publish_chroma()
+  return True
+
+ def refresh_mobile_control(self):
+  state=self.read_mobile_control()
+  if not state:
+   if self.mobile_control_state:
+    self.mobile_control_state={}
+    self.mobile_control_track=None
+    self.notifications.clear_controls()
+   return
+  track=self.now_playing()
+  track_key='|'.join(track)
+  if self.mobile_control_state:
+   if self.mobile_control_track and track_key and track_key!=self.mobile_control_track:
+    self.release_mobile_control('track-skip')
+    return
+  else:
+   self.mobile_control_state=state
+   self.mobile_control_track=track_key
+   devices=state.get('devices',{})
+   if isinstance(devices,dict):
+    for device in devices:self.notifications.push_control({'keyboard':'K55 Core RGB','ram':'Corsair Vengeance RGB Pro','mouse':'Corsair Harpoon RGB'}.get(device,device))
  def playing(self):
   if self.local_playing is not None and (self.spotify_target or not self.player.get('device')):return self.local_playing
   return bool(self.player.get('is_playing'))
@@ -473,6 +538,7 @@ class Dashboard(QWidget):
   self.visor_direction=direction;self.visor_command_at=time.time()
  def command(self,action,**data):
   if action in ('previous','next'):
+   self.release_mobile_control('track-skip')
    self.note_visor_direction(-1 if action=='previous' else 1)
   if action in ('play','pause','previous','next') and self.spotify_target and self.local_playing is not None:
    subprocess.Popen(['playerctl','--player=spotify',action],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -990,7 +1056,9 @@ class Dashboard(QWidget):
     else:self.editor.press(e.position())
    return
   if e.button()==Qt.MouseButton.LeftButton and self.notifications.hit.contains(e.position()):
-   self.notifications.dismiss();self.update();return
+   if self.notifications.control_device() is not None:self.release_mobile_control('notification')
+   else:self.notifications.dismiss()
+   self.update();return
   if any(isinstance(c,InlinePanel) and c.isVisible() for c in self.children()):return
   if self.responsive():
    for action,rect in self.hit_regions.items():
